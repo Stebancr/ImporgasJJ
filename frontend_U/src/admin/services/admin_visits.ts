@@ -151,6 +151,7 @@ export interface CalendarioItem {
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 export const visitsService = {
+  openWhatsAppConversation: (id: number) => api.post<{session_id: number}>('/visits/' + id + '/whatsapp/', { action: 'open_conversation' }).then((r) => r.data),
   whatsapp: (id: number, action: 'authorize' | 'revoke' | 'send' | 'resend', source?: string) => api.post<VisitaDetalle>('/visits/' + id + '/whatsapp/', { action, source, confirm: action === 'resend' }).then((r) => r.data),
   getTipos: () => api.get<TipoVisita[]>('/visits/tipos/').then((r) => r.data),
   createTipo: (data: Pick<TipoVisita, 'codigo' | 'nombre'>) =>

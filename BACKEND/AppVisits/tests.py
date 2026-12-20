@@ -591,6 +591,27 @@ class VisitCompletionTests(APITestCase):
             'connection_id': 'test-only', 'phone': '573000000000'})
         self.assertFalse(ChatMessage.objects.filter(metadata__visit_id=self.visit.pk).exists())
 
+    @patch('crmChat.apps.whatsapp_web.services.gateway_request')
+    def test_open_whatsapp_conversation_is_idempotent_and_does_not_send(self, gateway):
+        from django.conf import settings
+        integration = ChannelIntegration.objects.create(name='Test only', channel='whatsapp_web', active=True,
+            connection_status='connected', external_account_id=settings.WHATSAPP_GATEWAY_CONNECTION_ID)
+        url = reverse('visitas-whatsapp', args=[self.visit.pk])
+        self.assertEqual(self.client.post(url, {'action': 'open_conversation'}).status_code, 400)
+        self.client.post(url, {'action': 'authorize', 'source': 'Consentimiento de prueba'})
+        gateway.return_value = {'status': 'confirmed'}
+        first = self.client.post(url, {'action': 'open_conversation'})
+        self.assertEqual(first.status_code, 200, first.data)
+        second = self.client.post(url, {'action': 'open_conversation'})
+        self.assertEqual(second.data['session_id'], first.data['session_id'])
+        session = ChatSession.objects.get(pk=first.data['session_id'])
+        self.assertEqual(session.integration_id, integration.pk)
+        self.assertIsNone(session.last_customer_message_at)
+        self.assertFalse(session.messages.exists())
+        gateway.assert_called_once()
+        self.assertEqual(ChatSession.objects.filter(integration=integration).count(), 1)
+        self.assertEqual(ChannelIdentity.objects.filter(integration=integration).count(), 1)
+
     def test_whatsapp_revocation_prevents_queue(self):
         from .whatsapp_notifications import queue_notification
         response = self.client.post(reverse('visitas-whatsapp', args=[self.visit.pk]),

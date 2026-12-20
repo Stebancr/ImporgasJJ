@@ -14,6 +14,8 @@ const assert = require('node:assert/strict')
       tiene_reporte:true,evidencias_count:0,evidencias:[], fecha_creacion:'2026-12-01', pdf_disponible:true,
       whatsapp_notificacion_estado:'manual', whatsapp_gateway_status:'connected' }
     let sendCount = 0
+    let qrCommands = 0
+    let directRequested = false
     await page.route('**/api/**', async route => {
       const url = new URL(route.request().url())
       let json = {}
@@ -24,8 +26,14 @@ const assert = require('node:assert/strict')
         const data = route.request().postDataJSON()
         if(data.action==='authorize') visit.whatsapp_authorized_at='2026-12-01T12:00:00Z'
         if(data.action==='send') {sendCount++;visit.whatsapp_notificacion_estado='pendiente'}
-        json=visit
-      } else if (url.pathname.includes('/visits/')) json=[]
+        json=data.action==='open_conversation' ? {session_id:17,status:'waiting'} : visit
+      } else if (url.pathname.endsWith('/crm-chat/sessions/')) {
+        directRequested = url.searchParams.get('session_id') === '17'
+        json=[{id:17,user_name:'Cliente de prueba',user_cedula:'',status:'waiting',channel:'whatsapp_web',priority:'normal',queue_id:null,contact_id:1,avatar_url:'',external_thread_id:'573000000000@s.whatsapp.net',agent_name:'',unread_by_agent:0,created_at:'2026-12-01',updated_at:'2026-12-01',last_message:null}]
+      } else if (url.pathname.endsWith('/messages/')) json={messages:[]}
+      else if (url.pathname.endsWith('/whatsapp-web/status/')) json={connection_id:'primary',status:qrCommands ? 'qr_ready':'error',last_error:qrCommands?'':'Se agotaron los intentos de reconexión.',...(qrCommands?{qr_data_url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',qr_expires_at:new Date(Date.now()+30000).toISOString()}: {})}
+      else if (url.pathname.endsWith('/whatsapp-web/commands/qr/')) {qrCommands++;json={status:'connecting'}}
+      else if (url.pathname.includes('/visits/') || url.pathname.includes('/meta/') || url.pathname.includes('/queues/')) json=[]
       await route.fulfill({status:200,json})
     })
     await page.goto('http://localhost:4173/admin/visitas')
@@ -41,6 +49,19 @@ const assert = require('node:assert/strict')
     assert.equal(sendCount,1)
     assert.deepEqual(errors,[])
     await page.screenshot({path:'/evidence/visit-whatsapp-'+width+'.png'})
+    await page.getByRole('button',{name:'Abrir conversación de WhatsApp'}).click()
+    await page.waitForURL('**/admin/chat?session=17')
+    await page.getByText('Cliente de prueba',{exact:true}).filter({visible:true}).first().waitFor()
+    assert(directRequested)
+    await page.screenshot({path:'/evidence/visit-conversation-'+width+'.png'})
+    if (width === 1440) {
+      await page.goto('http://localhost:4173/admin/chat/integraciones')
+      await page.getByText('Se agotaron los intentos de reconexión.',{exact:true}).waitFor()
+      await page.getByRole('button',{name:'Generar nuevo QR'}).click()
+      await page.getByAltText('Código QR temporal para vincular WhatsApp Web').waitFor()
+      assert.equal(qrCommands,1)
+      await page.screenshot({path:'/evidence/qr-recovery-simulated.png'})
+    }
     await page.close()
     console.log('PASS '+width)
   }

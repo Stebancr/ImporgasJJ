@@ -1491,6 +1491,13 @@ class VisitWhatsAppView(APIView):
             visit = get_object_or_404(VisitaTecnica.objects.select_for_update(), pk=pk)
             if not request.user.is_active:
                 return Response({'error': 'Sin permiso.'}, status=403)
+            if action == 'open_conversation':
+                from crmChat.views import _is_agent
+                from .whatsapp_conversations import open_visit_conversation
+                if not _is_agent(request.user):
+                    return Response({'error': 'Sin permiso CRM.'}, status=403)
+                session = open_visit_conversation(visit, request.user)
+                return Response({'session_id': session.pk, 'status': session.status})
             if action == 'authorize':
                 phone = _normalized_colombian_phone(visit.cliente.telefono)
                 source = request.data.get('source')

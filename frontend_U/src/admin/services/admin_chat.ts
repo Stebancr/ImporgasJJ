@@ -56,6 +56,7 @@ export interface ChatAttachment {
 }
 
 export interface SessionFilters {
+  session_id?: number
   status?: string
   channel?: string
   search?: string

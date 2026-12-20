@@ -6,6 +6,7 @@ from .models import ChannelIntegration, ChatSession
 
 
 class SessionFilters(serializers.Serializer):
+    session_id = serializers.IntegerField(min_value=1, required=False)
     channel = serializers.ChoiceField(choices=['all'] + [key for key, _ in ChannelIntegration.CHANNEL_CHOICES], required=False)
     status = serializers.ChoiceField(choices=['all'] + [key for key, _ in ChatSession.STATUS_CHOICES], required=False)
     priority = serializers.ChoiceField(choices=['all', 'low', 'normal', 'high', 'urgent'], required=False)
@@ -19,6 +20,8 @@ def filtered_sessions(params):
     filters.is_valid(raise_exception=True)
     values = filters.validated_data
     qs = ChatSession.objects.all()
+    if values.get('session_id'):
+        return qs.filter(pk=values['session_id'])
     for field in ('channel', 'status', 'priority'):
         if values.get(field) and values[field] != 'all':
             qs = qs.filter(**{field: values[field]})

@@ -213,6 +213,17 @@ def recover_pending():
         if (visit.whatsapp_last_attempt is None or
                 visit.whatsapp_last_attempt <= now - timedelta(minutes=2 ** min(visit.whatsapp_attempts, 3))):
             enqueue(visit.pk)
-    VisitaTecnica.objects.filter(whatsapp_notificacion_estado='procesando',
-        whatsapp_last_attempt__lt=timezone.now()-timedelta(minutes=10)).update(
-        whatsapp_notificacion_estado='incierta', whatsapp_notificacion_error='Verifica el CRM antes de repetir.')
+    stalled = VisitaTecnica.objects.filter(
+        whatsapp_notificacion_estado__in=['procesando', 'incierta'],
+        whatsapp_last_attempt__lt=now - timedelta(minutes=10))
+    for visit in stalled:
+        message = ChatMessage.objects.filter(client_message_id=str(visit.whatsapp_operation_id)).first()
+        if message and message.status in ('sent', 'delivered', 'read') and message.external_message_id:
+            VisitaTecnica.objects.filter(pk=visit.pk, whatsapp_operation_id=visit.whatsapp_operation_id).update(
+                whatsapp_notificacion_estado='enviada', whatsapp_notificacion_error='',
+                whatsapp_sent_at=message.external_timestamp or now)
+        elif visit.whatsapp_notificacion_estado == 'procesando':
+            VisitaTecnica.objects.filter(pk=visit.pk, whatsapp_operation_id=visit.whatsapp_operation_id,
+                whatsapp_notificacion_estado='procesando').update(
+                whatsapp_notificacion_estado='incierta',
+                whatsapp_notificacion_error='Verifica el CRM antes de repetir.')

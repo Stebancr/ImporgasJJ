@@ -978,6 +978,12 @@ export default function VisitsPage() {
                 {selectedVisit.whatsapp_sent_at && <p className="text-sm">Aceptado por el canal: {new Date(selectedVisit.whatsapp_sent_at).toLocaleString()}</p>}
                 <div className="flex flex-wrap gap-2">
                   <Button type="button" variant="outline" onClick={async () => {
+                    try {
+                      const session = await visitsService.openWhatsAppConversation(selectedVisit.id)
+                      window.location.assign('/admin/chat?session=' + session.session_id)
+                    } catch { window.alert('No fue posible abrir la conversación. Verifica el teléfono y la autorización.') }
+                  }}>Abrir conversación de WhatsApp</Button>
+                  <Button type="button" variant="outline" onClick={async () => {
                     const evidence = window.prompt('Registra cómo el cliente autorizó recibir el informe en este teléfono.')
                     if (!evidence?.trim()) return
                     try { setSelectedVisit(await visitsService.whatsapp(selectedVisit.id, 'authorize', evidence.trim())) }

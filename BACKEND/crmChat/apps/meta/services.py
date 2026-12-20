@@ -765,7 +765,7 @@ def dispatch_outbound_message(message):
         return _dispatch_outbound_message(message)
     except Exception as exc:
         message.refresh_from_db()
-        uncertain = (message.session.channel in ('facebook', 'instagram')
+        uncertain = message.metadata.get('origin') == 'visit_completion' or (message.session.channel in ('facebook', 'instagram')
                      and not message.metadata.get('error_code')
                      and (isinstance(exc.__cause__, requests.RequestException)
                           or getattr(exc, 'phase', '') == 'delivery_confirmation'

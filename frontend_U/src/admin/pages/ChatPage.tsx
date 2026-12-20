@@ -92,7 +92,9 @@ export default function ChatPage() {
 
 function CRMInbox({ userId }: { userId?: number | string }) {
   const queryClient = useQueryClient()
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const requestedId = Number(new URLSearchParams(window.location.search).get('session'))
+  const [directSession, setDirectSession] = useState<number | undefined>(Number.isSafeInteger(requestedId) && requestedId > 0 ? requestedId : undefined)
+  const [selectedId, setSelectedId] = useState<number | null>(directSession ?? null)
   const [filters, setFilters] = useInboxFilters(userId)
   const { status, channel, search = '', unanswered, priority: priorityFilter, queue: queueFilter } = filters
   const [text, setText] = useState('')
@@ -118,6 +120,7 @@ function CRMInbox({ userId }: { userId?: number | string }) {
     setSelectedId(id)
   }
   const changeFilters = (patch: Partial<SessionFilters>) => {
+    setDirectSession(undefined)
     selectSession(null)
     setFilters(patch)
   }
@@ -142,8 +145,8 @@ function CRMInbox({ userId }: { userId?: number | string }) {
   )
 
   const sessions = useQuery({
-    queryKey: ['crm-sessions', userId, filters],
-    queryFn: ({ signal }) => adminChatService.getSessions(filters, signal),
+    queryKey: ['crm-sessions', userId, filters, directSession],
+    queryFn: ({ signal }) => adminChatService.getSessions(directSession ? { session_id: directSession } : filters, signal),
     refetchInterval: 30_000,
   })
   const counts = useQuery({
