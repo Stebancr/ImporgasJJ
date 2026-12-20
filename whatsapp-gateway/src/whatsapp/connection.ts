@@ -17,6 +17,8 @@ export class ConnectionManager extends EventEmitter {
   private socket: ReturnType<typeof makeWASocket> | null = null
   private connecting: Promise<void> | null = null
   private retry = 0
+  private generation = 0
+  private qrRevision = 0
   private qrTimer?: NodeJS.Timeout
   private outbound: Map<string, { external_message_id:string; status:string }> | null = null
   private outboundByExternal = new Map<string, string>()
@@ -93,8 +95,15 @@ export class ConnectionManager extends EventEmitter {
     return url
   }
 
-  async connect(forceQr = false): Promise<void> {
-    if (this.connecting) return this.connecting
+  async connect(forceQr = false, manual = false): Promise<void> {
+    if (this.connecting) {
+      if (!forceQr) return this.connecting
+      await this.connecting
+      if (this.state.status === 'connecting' || this.state.status === 'qr_ready' || this.state.status === 'connected') return
+      return this.connect(true)
+    }
+    if (this.state.status === 'connected') return
+    if (forceQr || manual) this.retry = 0
     this.connecting = this.open(forceQr).finally(() => { this.connecting = null })
     return this.connecting
   }
@@ -106,12 +115,16 @@ export class ConnectionManager extends EventEmitter {
       this.reconnectTimer = undefined
     }
     if (forceQr) this.retry = 0
-    if (forceQr) await clearAuthState(env.WHATSAPP_CONNECTION_ID)
+    if (this.qrTimer) clearTimeout(this.qrTimer)
+    this.qrTimer = undefined
+    const generation = ++this.generation
     const previous = this.socket
     this.socket = null
     previous?.end(undefined)
     this.publish({ status: 'connecting', last_error: '', qr_data_url: undefined, qr_expires_at: undefined })
     const { state, saveCreds } = await loadAuthState(env.WHATSAPP_CONNECTION_ID)
+    await this.ensureOutboundState()
+    if (generation !== this.generation) return
     const logger = pino({ level: 'silent' })
     const sock = makeWASocket({
       auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
@@ -123,6 +136,7 @@ export class ConnectionManager extends EventEmitter {
     })
     this.socket = sock
     sock.ev.on('creds.update', async () => {
+      if (generation !== this.generation) return
       try {
         await saveCreds()
         console.log(JSON.stringify({
@@ -142,6 +156,7 @@ export class ConnectionManager extends EventEmitter {
     })
     await this.ensureOutboundState()
     sock.ev.on('messages.upsert', ({ messages, type }) => {
+      if (generation !== this.generation) return
       const resolvePhoneJid = (jid: string) => sock.signalRepository.lidMapping.getPNForLID(jid)
       for (const message of messages) {
         const eventSource = type === 'notify' ? 'notify' : 'append'
@@ -170,6 +185,7 @@ export class ConnectionManager extends EventEmitter {
       }
     })
     sock.ev.on('messaging-history.set', ({ messages }) => {
+      if (generation !== this.generation) return
       console.log(JSON.stringify({ event: 'gateway.history_received', messages: messages.length }))
       const resolvePhoneJid = (jid: string) => sock.signalRepository.lidMapping.getPNForLID(jid)
       this.incomingQueue.enqueueHistory(messages, message => processIncoming(env.WHATSAPP_CONNECTION_ID, message, resolvePhoneJid, {
@@ -186,7 +202,7 @@ export class ConnectionManager extends EventEmitter {
     sock.ev.on('chats.update', chats => console.log(JSON.stringify({ event: 'gateway.chats_update', count: chats.length })))
     sock.ev.on('contacts.upsert', contacts => console.log(JSON.stringify({ event: 'gateway.contacts_upsert', count: contacts.length })))
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-      if (sock !== this.socket) return
+      if (sock !== this.socket || generation !== this.generation) return
       const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode
       const reason = statusCode
         ? String((DisconnectReason as Record<number, string>)[statusCode] || 'unknown')
@@ -200,12 +216,17 @@ export class ConnectionManager extends EventEmitter {
         registered: Boolean(state.creds.registered),
         retry: this.retry,
       }))
-      if (qr) {
+      if (qr && connection !== 'open' && connection !== 'close') {
+        const revision = ++this.qrRevision
         const qrData = await QRCode.toDataURL(qr, { errorCorrectionLevel: 'M', margin: 2, width: 320 })
+        if (generation !== this.generation || sock !== this.socket || revision !== this.qrRevision || this.state.status === 'connected') return
+        this.retry = 0
         const expires = new Date(Date.now() + env.WHATSAPP_QR_TTL_SECONDS * 1000).toISOString()
         this.publish({ status: 'qr_ready', qr_data_url: qrData, qr_expires_at: expires })
         if (this.qrTimer) clearTimeout(this.qrTimer)
-        this.qrTimer = setTimeout(() => this.publish({ status: 'waiting_for_qr', qr_data_url: undefined, qr_expires_at: undefined }), env.WHATSAPP_QR_TTL_SECONDS * 1000)
+        this.qrTimer = setTimeout(() => {
+          if (generation === this.generation && revision === this.qrRevision && this.state.status === 'qr_ready') this.publish({ status: 'waiting_for_qr', qr_data_url: undefined, qr_expires_at: undefined })
+        }, env.WHATSAPP_QR_TTL_SECONDS * 1000)
       } else if (connection === 'open') {
         this.retry = 0
         if (this.qrTimer) clearTimeout(this.qrTimer)
@@ -213,6 +234,11 @@ export class ConnectionManager extends EventEmitter {
         this.publish({ status: 'connected', phone_number: phone, last_connected_at: new Date().toISOString(), qr_data_url: undefined, qr_expires_at: undefined })
       } else if (connection === 'close') {
         if (!this.allowReconnect) return
+        if (this.qrTimer) clearTimeout(this.qrTimer)
+        this.qrTimer = undefined
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = undefined
+        this.publish({ qr_data_url: undefined, qr_expires_at: undefined })
         if (statusCode === DisconnectReason.restartRequired) {
           this.retry = 0
           this.publish({ status: 'reconnecting', last_error: '' })
@@ -228,7 +254,7 @@ export class ConnectionManager extends EventEmitter {
           // eliminan credenciales persistidas.
           this.publish({
             status: 'logged_out', phone_number: '', qr_data_url: undefined,
-            last_error: `WhatsApp cerró o invalidó la sesión (${reason}). Genere un QR nuevo para volver a vincular.`,
+            last_error: `WhatsApp cerró o invalidó la sesión (${reason}). Revisa la sesión y autoriza su desvinculación antes de vincular otra cuenta.`,
           })
           return
         }
@@ -246,6 +272,7 @@ export class ConnectionManager extends EventEmitter {
 
   async logout(): Promise<void> {
     this.allowReconnect = false
+    this.generation += 1
     if (this.qrTimer) clearTimeout(this.qrTimer)
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.reconnectTimer = undefined
@@ -253,7 +280,7 @@ export class ConnectionManager extends EventEmitter {
     this.socket = null
     if (socket) await socket.logout().catch(() => undefined)
     await clearAuthState(env.WHATSAPP_CONNECTION_ID)
-    this.publish({ status: 'logged_out', phone_number: '', qr_data_url: undefined, qr_expires_at: undefined })
+    this.publish({ status: 'logged_out', phone_number: '', last_error: '', qr_data_url: undefined, qr_expires_at: undefined })
   }
 
   async checkNumber(phone: string): Promise<{ status: string }> {

@@ -34,7 +34,7 @@ export default function WhatsAppWebGatewayCard() {
     const stop = () => { disposed = true; if (refreshTimer) clearInterval(refreshTimer); socket?.disconnect() }
     window.addEventListener('session:revoked', stop)
 
-    const refreshToken = async (reconnect = false) => {
+    const refreshToken = async () => {
       if (disposed || refreshing) return
       refreshing = true
       try {
@@ -52,6 +52,7 @@ export default function WhatsAppWebGatewayCard() {
           })
           socket.on('connect', () => { authorizationFailures = 0; setError('') })
           socket.on('auth.revalidate', () => { socket?.disconnect(); void refreshToken(true) })
+          socket.on('disconnect', () => setLiveState(null))
           socket.on('gateway.state', (next: WhatsAppGatewayState) => {
             setLiveState(next)
             setError('')
@@ -69,7 +70,8 @@ export default function WhatsAppWebGatewayCard() {
           socket.connect()
         } else {
           socket.auth = { token }
-          if (reconnect && !socket.connected) socket.connect()
+          if (socket.connected) socket.disconnect()
+          socket.connect()
         }
       } catch (reason: any) {
         if (!disposed) setError(reason.response?.data?.detail ?? 'No fue posible autorizar el panel del gateway.')
@@ -81,7 +83,7 @@ export default function WhatsAppWebGatewayCard() {
     void refreshToken()
     // El token dura 120 segundos. Mantener uno reciente permite que Socket.IO
     // se autentique de nuevo si el gateway se reinicia o cambia de IP.
-    refreshTimer = setInterval(() => { void refreshToken(false) }, 90_000)
+    refreshTimer = setInterval(() => { void refreshToken() }, 90_000)
     return () => {
       window.removeEventListener('session:revoked', stop)
       disposed = true
@@ -93,6 +95,7 @@ export default function WhatsAppWebGatewayCard() {
 
   const command = useMutation({
     mutationFn: adminChatService.commandWhatsAppGateway,
+    onMutate: () => { setLiveState(null); setError('') },
     onSuccess: () => {
       setError('')
       void client.invalidateQueries({ queryKey: ['whatsapp-web-gateway'] })
@@ -108,6 +111,15 @@ export default function WhatsAppWebGatewayCard() {
     onError: (reason: any) => setError(reason.response?.data?.detail ?? 'No fue posible actualizar el chatbot.'),
   })
   const current = status.data || liveState ? { ...(status.data ?? {}), ...(liveState ?? {}) } as WhatsAppGatewayState : undefined
+  useEffect(() => {
+    if (!liveState?.qr_expires_at || liveState.status !== 'qr_ready') return
+    const timer = setTimeout(() => {
+      setLiveState(previous => previous && previous.qr_expires_at === liveState.qr_expires_at
+        ? { ...previous, status: 'waiting_for_qr', qr_data_url: undefined, qr_expires_at: undefined }
+        : previous)
+    }, Math.max(0, new Date(liveState.qr_expires_at).getTime() - Date.now()))
+    return () => clearTimeout(timer)
+  }, [liveState?.qr_expires_at, liveState?.status])
   const isConnected = current?.status === 'connected'
   const isBusy = command.isPending || ['connecting', 'reconnecting'].includes(current?.status ?? '')
 
@@ -177,14 +189,14 @@ export default function WhatsAppWebGatewayCard() {
           </Typography>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
             {!isConnected && (
-              <Button variant="contained" color="success" disabled={isBusy} onClick={() => command.mutate('qr')}>
-                {isBusy ? 'Conectando…' : 'Generar nuevo QR'}
+              <Button variant="contained" color="success" disabled={command.isPending} onClick={() => command.mutate('qr')}>
+                {command.isPending ? 'Conectando…' : 'Generar nuevo QR'}
               </Button>
             )}
             <Button variant="outlined" disabled={isBusy} onClick={() => command.mutate('reconnect')}>Reconectar</Button>
             <Button
               color="error"
-              disabled={command.isPending || current?.status === 'logged_out'}
+              disabled={command.isPending || (current?.status === 'logged_out' && !current.last_error)}
               onClick={() => window.confirm('¿Cerrar la sesión vinculada de WhatsApp Web? Deberás escanear un QR nuevo.') && command.mutate('logout')}
             >Cerrar sesión</Button>
           </Stack>

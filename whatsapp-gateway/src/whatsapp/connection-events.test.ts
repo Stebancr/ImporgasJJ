@@ -101,6 +101,31 @@ describe('Baileys connection events', () => {
     })
   })
 
+  it('recovers an exhausted reconnection operation and issues another QR without erasing credentials', async () => {
+    vi.useFakeTimers()
+    const manager = new ConnectionManager()
+    await manager.connect()
+    const oldUpdate = mocks.handlers.get('connection.update')!
+    for (let attempt = 0; attempt < 9; attempt++) {
+      await oldUpdate({ connection: 'close', lastDisconnect: { error: { output: { statusCode: 408 } } } })
+    }
+    expect(manager.state.status).toBe('error')
+    const before = mocks.makeWASocket.mock.calls.length
+    await Promise.all([manager.connect(true), manager.connect(true)])
+    expect(mocks.makeWASocket.mock.calls.length).toBe(before + 1)
+    expect(mocks.clearAuthState).not.toHaveBeenCalled()
+    await oldUpdate({ qr: 'stale-qr' })
+    expect(manager.state.qr_data_url).toBeUndefined()
+    await mocks.handlers.get('connection.update')!({ qr: 'new-qr' })
+    expect(manager.state.status).toBe('qr_ready')
+    expect(manager.state.qr_data_url).toBeDefined()
+    await vi.advanceTimersByTimeAsync(env.WHATSAPP_QR_TTL_SECONDS * 1000)
+    expect(manager.state.status).toBe('waiting_for_qr')
+    await manager.connect(true)
+    await mocks.handlers.get('connection.update')!({ qr: 'renewed-qr' })
+    expect(manager.state.status).toBe('qr_ready')
+  })
+
   it('backs off after a temporary network failure', async () => {
     vi.useFakeTimers()
     const manager = new ConnectionManager()

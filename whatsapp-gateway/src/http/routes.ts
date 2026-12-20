@@ -11,7 +11,7 @@ routes.use('/internal', requireInternalAuth, rateLimit({ windowMs: 60_000, limit
 routes.get('/internal/whatsapp/status/', (_req, res) => res.json({ ...connectionManager.state, qr_data_url: undefined }))
 routes.post('/internal/whatsapp/connect/', async (req, res) => {
   if (req.body?.connection_id !== env.WHATSAPP_CONNECTION_ID) return res.status(404).json({ detail: 'Conexión desconocida.' })
-  await connectionManager.connect(Boolean(req.body?.force_qr))
+  await connectionManager.connect(Boolean(req.body?.force_qr), true)
   return res.status(202).json({ status: connectionManager.state.status })
 })
 routes.post('/internal/whatsapp/logout/', async (req, res) => {
