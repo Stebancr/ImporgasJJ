@@ -943,7 +943,6 @@ export default function VisitsPage() {
                   {['error', 'fallido'].includes(selectedVisit.pdf_estado || '') && <p className="text-sm text-destructive">PDF fallido: {selectedVisit.pdf_error || 'No se pudo generar.'}</p>}
                   {['pendiente', 'procesando'].includes(selectedVisit.pdf_estado || '') && <p className="text-sm text-muted-foreground">PDF: {selectedVisit.pdf_estado}</p>}
                   {selectedVisit.cambios_costo?.map((change, index) => <p key={index} className="text-xs text-muted-foreground">{change.usuario_nombre}, {new Date(change.cambiado_en).toLocaleString('es-CO')}: {change.valor_anterior ?? 'Sin valor'} → {change.valor_nuevo ?? 'Sin valor'}{change.motivo ? ` — ${change.motivo}` : ''}</p>)}
-                  {selectedVisit.estado === 'finalizada' && <p className="text-sm">WhatsApp: {selectedVisit.whatsapp_notificacion_estado === 'enviada' ? 'Enviado' : selectedVisit.whatsapp_notificacion_error || 'Comparte el PDF manualmente desde el CRM.'}</p>}
                   {selectedVisit.costo_editable === false ? (
                     <p className="text-xs text-muted-foreground">El costo quedó fijado en el PDF definitivo. Para estas visitas se eliminaron las imágenes temporales después de guardarlo.</p>
                   ) : <Button variant="outline" size="sm" onClick={async () => {
@@ -967,6 +966,44 @@ export default function VisitsPage() {
               </div>
 
               {/* Report */}
+              <section className="rounded-lg border p-4 space-y-2">
+                <h3 className="font-semibold">Notificación por WhatsApp</h3>
+                <p className="text-sm">Teléfono: {selectedVisit.cliente.telefono || 'Sin teléfono'}</p>
+                <p className="text-sm">Autorización: {selectedVisit.whatsapp_authorized_at && !selectedVisit.whatsapp_revoked_at ? 'Registrada' : 'Pendiente'}</p>
+                <p className="text-sm">Gateway: {selectedVisit.whatsapp_gateway_status === "connected" ? "Conectado" : "No conectado"}</p>
+                {selectedVisit.whatsapp_delivery_status && <p className="text-sm">Estado CRM: {selectedVisit.whatsapp_delivery_status}</p>}
+                <p className="text-sm">Estado: {selectedVisit.whatsapp_notificacion_estado || 'Pendiente'}</p>
+                {selectedVisit.whatsapp_notificacion_error && <p role="status" className="text-sm text-amber-700">{selectedVisit.whatsapp_notificacion_error}</p>}
+                {selectedVisit.whatsapp_last_attempt && <p className="text-sm">Último intento: {new Date(selectedVisit.whatsapp_last_attempt).toLocaleString()}</p>}
+                {selectedVisit.whatsapp_sent_at && <p className="text-sm">Aceptado por el canal: {new Date(selectedVisit.whatsapp_sent_at).toLocaleString()}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" onClick={async () => {
+                    const evidence = window.prompt('Registra cómo el cliente autorizó recibir el informe en este teléfono.')
+                    if (!evidence?.trim()) return
+                    try { setSelectedVisit(await visitsService.whatsapp(selectedVisit.id, 'authorize', evidence.trim())) }
+                    catch { window.alert('No fue posible registrar la autorización.') }
+                  }}>Registrar autorización</Button>
+                  <Button type="button" variant="outline" onClick={async () => {
+                    if (!window.confirm('¿Revocar la autorización de WhatsApp?')) return
+                    try { setSelectedVisit(await visitsService.whatsapp(selectedVisit.id, 'revoke')) }
+                    catch { window.alert('No fue posible revocar la autorización.') }
+                  }}>Revocar</Button>
+                  <Button type="button" disabled={!selectedVisit.pdf_disponible || !selectedVisit.whatsapp_authorized_at || !!selectedVisit.whatsapp_revoked_at || ['pendiente', 'procesando', 'enviada', 'incierta'].includes(selectedVisit.whatsapp_notificacion_estado || '')}
+                    onClick={async () => {
+                      try { setSelectedVisit(await visitsService.whatsapp(selectedVisit.id, 'send')) }
+                      catch { window.alert('No fue posible solicitar el envío.') }
+                    }}>Enviar información y PDF</Button>
+                  {selectedVisit.whatsapp_notificacion_estado === 'enviada' && <Button type="button" variant="outline" onClick={async () => {
+                    if (!window.confirm('¿Enviar nuevamente el informe de esta visita?')) return
+                    try { setSelectedVisit(await visitsService.whatsapp(selectedVisit.id, 'resend')) }
+                    catch { window.alert('No fue posible solicitar el reenvío.') }
+                  }}>Reenviar PDF</Button>}
+                  <Button type="button" variant="outline" onClick={async () => {
+                    try { setSelectedVisit(await visitsService.getById(selectedVisit.id)) }
+                    catch { window.alert('No fue posible consultar el estado.') }
+                  }}>Actualizar estado</Button>
+                </div>
+              </section>
               {selectedVisit.reporte && (
                 <Card>
                   <CardHeader className="py-3"><CardTitle className="text-sm">Reporte Técnico</CardTitle></CardHeader>

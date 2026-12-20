@@ -57,6 +57,13 @@ export interface VisitaDetalle extends VisitaItem {
   observaciones_iniciales: string
   reporte?: ReporteVisita
   evidencias: EvidenciaFoto[]
+  whatsapp_gateway_status?: string
+  whatsapp_delivery_status?: string | null
+  whatsapp_authorized_phone?: string
+  whatsapp_authorized_at?: string | null
+  whatsapp_revoked_at?: string | null
+  whatsapp_last_attempt?: string | null
+  whatsapp_sent_at?: string | null
   whatsapp_notificacion_estado?: string
   whatsapp_notificacion_error?: string
   pdf_disponible?: boolean
@@ -144,6 +151,7 @@ export interface CalendarioItem {
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 export const visitsService = {
+  whatsapp: (id: number, action: 'authorize' | 'revoke' | 'send' | 'resend', source?: string) => api.post<VisitaDetalle>('/visits/' + id + '/whatsapp/', { action, source, confirm: action === 'resend' }).then((r) => r.data),
   getTipos: () => api.get<TipoVisita[]>('/visits/tipos/').then((r) => r.data),
   createTipo: (data: Pick<TipoVisita, 'codigo' | 'nombre'>) =>
     api.post<TipoVisita>('/visits/tipos/', data).then((r) => r.data),
