@@ -24,7 +24,7 @@ from rest_framework.test import APITestCase
 from usuarios.models import Credenciales, Usuario
 from .models import ClienteVisita, VisitaTecnica, TipoVisita, CambioCostoVisita, ReporteVisita, EvidenciaFotografica
 from .views import _save_pdf_and_notify, _persist_visit_pdf, _public_pdf_url
-from crmChat.models import CRMContact, ChannelIntegration, ChatSession, ChatMessage
+from crmChat.models import CRMContact, ChannelIntegration, ChatSession, ChatMessage, ChannelIdentity
 from .notifications import notify_technician_visit_assigned
 from ecommerce.models import Notification
 
@@ -511,7 +511,7 @@ class VisitCompletionTests(APITestCase):
         self.assertEqual(evidence.imagen.name, '')
 
     @override_settings(FRONTEND_PUBLIC_URL='https://www.imporgasjj.com')
-    @patch('crmChat.apps.meta.services.dispatch_outbound_message')
+    @patch('crmChat.apps.whatsapp_web.services.gateway_request')
     def test_pdf_whatsapp_only_uses_matching_recent_conversation(self, send):
         self.visit.estado = VisitaTecnica.ESTADO_FINALIZADA
         self.visit.cliente.telefono = '3001234567'
@@ -541,17 +541,25 @@ class VisitCompletionTests(APITestCase):
         session.contact = correct
         session.external_thread_id = '573001234567@s.whatsapp.net'
         session.save(update_fields=['contact', 'external_thread_id'])
-        with override_settings(FRONTEND_PUBLIC_URL='https://backend'):
-            _save_pdf_and_notify(self.visit.pk)
-        self.visit.refresh_from_db()
-        self.assertEqual(self.visit.whatsapp_notificacion_estado, 'manual')
-        send.assert_not_called()
+        ChannelIdentity.objects.create(contact=correct, integration=integration, external_id=session.external_thread_id)
+        response = self.client.post(reverse('visitas-whatsapp', args=[self.visit.pk]), {'action': 'authorize', 'source': 'Consentimiento de prueba'})
+        self.assertEqual(response.status_code, 200)
+        from .whatsapp_notifications import send_notification
+        send.return_value = {'external_message_id': 'visit-test-confirmed', 'status': 'sent'}
         _save_pdf_and_notify(self.visit.pk)
+        send_notification(self.visit.pk)
+        send_notification(self.visit.pk)
         send.assert_called_once()
         self.visit.refresh_from_db()
         self.assertEqual(self.visit.whatsapp_notificacion_estado, 'enviada')
-        message = ChatMessage.objects.get(client_message_id=f'visit-pdf-{self.visit.pk}')
-        self.assertIn('https://www.imporgasjj.com/api/visits/', message.text)
+        message = ChatMessage.objects.get(client_message_id=str(self.visit.whatsapp_operation_id))
+        self.assertEqual(message.message_type, 'document')
+        self.assertEqual(message.attachments.get().mime_type, 'application/pdf')
+        payload = send.call_args.args[1]
+        self.assertEqual(payload['type'], 'document')
+        self.assertEqual(payload['client_message_id'], str(self.visit.whatsapp_operation_id))
+        self.assertEqual(payload['mime_type'], 'application/pdf')
+        self.assertIn('/delivery/', payload['url'])
         token = signing.dumps({'visit_id': self.visit.pk}, salt='visita-pdf-publico')
         response = self.client.get(reverse('visitas-pdf-publico', args=[self.visit.pk]), {'token': token})
         self.assertEqual(response.status_code, 200)
@@ -563,6 +571,41 @@ class VisitCompletionTests(APITestCase):
         revised_text = ''.join(page.extract_text() or '' for page in PdfReader(BytesIO(self.visit.pdf_final.read())).pages)
         self.assertIn('12,345', revised_text)
         send.assert_called_once()
+
+    @patch('crmChat.apps.whatsapp_web.services.gateway_request')
+    def test_whatsapp_new_contact_checks_only_authorized_phone(self, gateway):
+        ChannelIntegration.objects.create(name='Test only', channel='whatsapp_web', active=True,
+            connection_status='connected', external_account_id='test-only')
+        ReporteVisita.objects.create(visita=self.visit, persona_atiende='Cliente', equipo='estufa',
+            ubicacion_equipo='cocina', motivo_servicio='Revisar', solucion_realizada='Revisado')
+        self.client.post(reverse('visitas-whatsapp', args=[self.visit.pk]),
+            {'action': 'authorize', 'source': 'Consentimiento de prueba'})
+        _save_pdf_and_notify(self.visit.pk)
+        gateway.return_value = {'status': 'confirmed'}
+        from .whatsapp_notifications import send_notification
+        send_notification(self.visit.pk)
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.whatsapp_notificacion_estado, 'manual')
+        self.assertIn('nueva interacción', self.visit.whatsapp_notificacion_error)
+        gateway.assert_called_once_with('/internal/whatsapp/check-number/', {
+            'connection_id': 'test-only', 'phone': '573000000000'})
+        self.assertFalse(ChatMessage.objects.filter(metadata__visit_id=self.visit.pk).exists())
+
+    def test_whatsapp_revocation_prevents_queue(self):
+        from .whatsapp_notifications import queue_notification
+        response = self.client.post(reverse('visitas-whatsapp', args=[self.visit.pk]),
+            {'action': 'authorize', 'source': 'Autorización registrada en visita'})
+        self.assertEqual(response.status_code, 200)
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.whatsapp_authorized_phone, '573000000000')
+        response = self.client.post(reverse('visitas-whatsapp', args=[self.visit.pk]), {'action': 'revoke'})
+        self.assertEqual(response.status_code, 200)
+        with patch('AppVisits.whatsapp_notifications.enqueue') as enqueue:
+            queue_notification(self.visit.pk)
+            enqueue.assert_not_called()
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.whatsapp_notificacion_estado, 'manual')
+        self.assertIsNotNone(self.visit.whatsapp_revoked_at)
 
     def test_create_rejects_invalid_identity_phone_email_past_date_and_technician(self):
         cases = [

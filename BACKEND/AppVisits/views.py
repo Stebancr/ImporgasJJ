@@ -252,9 +252,6 @@ def _purge_temporary_images(visit_id):
 
 def _save_pdf_and_notify(visita_id):
     """Finalizar tras el PDF; avisar sólo en chat reactivo verificado."""
-    from crmChat.models import ChatSession, ChatMessage, ChannelIntegration
-    from crmChat.apps.meta.services import dispatch_outbound_message
-
     visit = VisitaTecnica.objects.select_related('cliente', 'reporte', 'creado_por').get(pk=visita_id)
     if not hasattr(visit, 'reporte'):
         return
@@ -272,53 +269,8 @@ def _save_pdf_and_notify(visita_id):
 
     _enviar_correo_visita_completada(visit)
 
-    phone = _normalized_colombian_phone(visit.cliente.telefono)
-    if not phone:
-        reason = 'Número del cliente no verificable para WhatsApp Web.'
-    else:
-        sessions = ChatSession.objects.select_related('integration', 'contact').filter(
-            channel=ChannelIntegration.CHANNEL_WHATSAPP_WEB,
-            status__in=['bot', 'waiting', 'active'],
-            integration__active=True,
-            integration__connection_status='connected',
-            last_customer_message_at__gte=timezone.now() - timedelta(hours=24),
-        ).order_by('-last_customer_message_at')
-        session = next((item for item in sessions if
-            item.external_thread_id == f'{phone}@s.whatsapp.net' and
-            item.contact and _normalized_colombian_phone(item.contact.phone) == phone and
-            item.messages.filter(sender_type='user', direction='inbound', external_message_id__isnull=False).exists()
-        ), None)
-        reason = '' if session else 'Sin conversación reciente de WhatsApp Web con número verificado.'
-    public_base = settings.FRONTEND_PUBLIC_URL.rstrip('/')
-    if not reason and not _valid_public_https_base(public_base):
-        reason = 'La URL pública HTTPS no está configurada.'
-    if reason:
-        visit.whatsapp_notificacion_estado = 'manual'
-        visit.whatsapp_notificacion_error = reason
-        visit.save(update_fields=['whatsapp_notificacion_estado', 'whatsapp_notificacion_error'])
-        return
-
-    link = _public_pdf_url(visit)
-    text = f'La visita técnica #{visit.numero_tarea} ha finalizado. Descargue el informe: {link}'
-    message, created = ChatMessage.objects.get_or_create(
-        client_message_id=f'visit-pdf-{visit.pk}',
-        defaults={
-            'session': session, 'text': text, 'sender_type': 'agent',
-            'direction': 'outbound', 'status': 'queued',
-            'metadata': {'origin': 'visit_completion', 'visit_id': visit.pk},
-        },
-    )
-    if not created:
-        return
-    try:
-        dispatch_outbound_message(message)
-        visit.whatsapp_notificacion_estado = 'enviada'
-        visit.whatsapp_notificacion_error = ''
-    except Exception as exc:
-        logger.warning('No se pudo entregar PDF de visita %s mediante WhatsApp Web: %s', visit.pk, type(exc).__name__)
-        visit.whatsapp_notificacion_estado = 'error'
-        visit.whatsapp_notificacion_error = str(exc)[:300]
-    visit.save(update_fields=['whatsapp_notificacion_estado', 'whatsapp_notificacion_error'])
+    from .whatsapp_notifications import queue_notification
+    queue_notification(visit.pk)
 
 
 def _refresh_saved_pdf(visita_id):
@@ -1527,3 +1479,48 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
             story.append(Paragraph('Visita finalizada sin firma del cliente', bold))
     doc.build(story)
     return buffer.getvalue()
+
+class VisitWhatsAppView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        from .whatsapp_notifications import queue_notification
+        action = request.data.get('action')
+        with transaction.atomic():
+            visit = get_object_or_404(VisitaTecnica.objects.select_for_update(), pk=pk)
+            if not request.user.is_active:
+                return Response({'error': 'Sin permiso.'}, status=403)
+            if action == 'authorize':
+                phone = _normalized_colombian_phone(visit.cliente.telefono)
+                source = request.data.get('source')
+                if not phone or not isinstance(source, str) or not source.strip() or len(source) > 200:
+                    return Response({'error': 'Número y evidencia de autorización requeridos.'}, status=400)
+                visit.whatsapp_authorized_phone = phone
+                visit.whatsapp_authorized_at = timezone.now()
+                visit.whatsapp_revoked_at = None
+                visit.whatsapp_consent_source = source.strip()
+                visit.save(update_fields=['whatsapp_authorized_phone', 'whatsapp_authorized_at',
+                    'whatsapp_revoked_at', 'whatsapp_consent_source'])
+            elif action == 'revoke':
+                visit.whatsapp_revoked_at = timezone.now()
+                visit.save(update_fields=['whatsapp_revoked_at'])
+            elif action == 'resend':
+                import uuid
+                if (visit.whatsapp_notificacion_estado != 'enviada' or not visit.whatsapp_sent_at
+                        or request.data.get('confirm') is not True):
+                    return Response({'error': 'Confirma el reenvío de una notificación aceptada.'}, status=409)
+                visit.whatsapp_operation_id = uuid.uuid4()
+                visit.whatsapp_attempts = 0
+                visit.whatsapp_last_attempt = None
+                visit.whatsapp_notificacion_estado = 'manual'
+                visit.save(update_fields=['whatsapp_operation_id', 'whatsapp_attempts', 'whatsapp_last_attempt', 'whatsapp_notificacion_estado'])
+                queue_notification(pk)
+            elif action == 'send':
+                if visit.estado != VisitaTecnica.ESTADO_FINALIZADA or not visit.pdf_final:
+                    return Response({'error': 'La visita requiere un PDF definitivo.'}, status=409)
+                queue_notification(pk)
+            else:
+                return Response({'error': 'Acción inválida.'}, status=400)
+        visit.refresh_from_db()
+        return Response(VisitaDetailSerializer(visit).data)

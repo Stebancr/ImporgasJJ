@@ -179,6 +179,19 @@ class VisitaDetailSerializer(serializers.ModelSerializer):
     valor_visita = MonetaryNumberField(max_digits=12, decimal_places=2, read_only=True)
     costo_inicial = MonetaryNumberField(max_digits=12, decimal_places=2, read_only=True)
     costo_final = MonetaryNumberField(source='valor_visita', max_digits=12, decimal_places=2, read_only=True)
+    whatsapp_gateway_status = serializers.SerializerMethodField()
+    whatsapp_delivery_status = serializers.SerializerMethodField()
+
+    def get_whatsapp_gateway_status(self, obj):
+        from crmChat.models import ChannelIntegration
+        return 'connected' if ChannelIntegration.objects.filter(
+            channel='whatsapp_web', active=True, connection_status='connected').exists() else 'disconnected'
+
+    def get_whatsapp_delivery_status(self, obj):
+        from crmChat.models import ChatMessage
+        if not obj.whatsapp_operation_id:
+            return None
+        return ChatMessage.objects.filter(client_message_id=str(obj.whatsapp_operation_id)).values_list('status', flat=True).first()
     offline_sync_supported = serializers.SerializerMethodField()
     sync_version = serializers.SerializerMethodField()
     creado_por_nombre = serializers.SerializerMethodField()

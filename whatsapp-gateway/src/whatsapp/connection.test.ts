@@ -16,6 +16,24 @@ describe('gateway safety contract', () => {
     })).rejects.toThrow('no está conectada')
   })
 
+  it('checks only a valid Colombian number and distinguishes uncertain results', async () => {
+    const manager = new ConnectionManager()
+    expect(await manager.checkNumber('invalid')).toEqual({ status: 'invalid_number' })
+    expect(await manager.checkNumber('573001112233')).toEqual({ status: 'disconnected' })
+    const onWhatsApp = vi.fn()
+    ;(manager as any).socket = { onWhatsApp }
+    manager.state.status = 'connected'
+    onWhatsApp.mockResolvedValueOnce([{ exists: true }])
+    expect(await manager.checkNumber('573001112233')).toEqual({ status: 'confirmed' })
+    expect(onWhatsApp).toHaveBeenCalledWith('573001112233@s.whatsapp.net')
+    onWhatsApp.mockResolvedValueOnce([{ exists: false }])
+    expect(await manager.checkNumber('573001112233')).toEqual({ status: 'not_registered' })
+    onWhatsApp.mockResolvedValueOnce([])
+    expect(await manager.checkNumber('573001112233')).toEqual({ status: 'uncertain' })
+    onWhatsApp.mockRejectedValueOnce(new Error('temporary'))
+    expect(await manager.checkNumber('573001112233')).toEqual({ status: 'temporary_error' })
+  })
+
   it('coalesces simultaneous connection attempts into one socket opening', async () => {
     const manager = new ConnectionManager()
     let release!: () => void

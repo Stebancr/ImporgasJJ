@@ -59,6 +59,8 @@ def send_message(message, payload):
         message.save(update_fields=['client_message_id', 'metadata'])
 
     if ChatMessage.objects.filter(client_message_id=client_message_id).exclude(pk=message.pk).exists():
+        if message.metadata.get('origin') == 'visit_completion':
+            raise MetaAPIError('Conflicto de identidad de notificación.')
         client_message_id = str(uuid.uuid4())
     persist_client_id(client_message_id)
 

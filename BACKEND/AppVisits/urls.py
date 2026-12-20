@@ -3,6 +3,7 @@ from . import views
 from .offline import SincronizarVisitaView
 
 urlpatterns = [
+    path('<int:pk>/whatsapp/', views.VisitWhatsAppView.as_view(), name='visitas-whatsapp'),
     path('tipos/', views.TiposVisitaView.as_view(), name='visitas-tipos'),
     path('tipos/<int:pk>/', views.TipoVisitaDetailView.as_view(), name='visitas-tipo-detail'),
     path('exportar/', views.ExportarVisitasView.as_view(), name='visitas-exportar'),

@@ -256,6 +256,21 @@ export class ConnectionManager extends EventEmitter {
     this.publish({ status: 'logged_out', phone_number: '', qr_data_url: undefined, qr_expires_at: undefined })
   }
 
+  async checkNumber(phone: string): Promise<{ status: string }> {
+    if (!/^573\d{9}$/.test(phone)) return { status: 'invalid_number' }
+    const socket = this.socket
+    if (!socket || this.state.status !== 'connected') return { status: 'disconnected' }
+    try {
+      const result = await socket.onWhatsApp(phone + '@s.whatsapp.net')
+      if (!Array.isArray(result) || result.length !== 1) return { status: 'uncertain' }
+      if (result[0]?.exists === true) return { status: 'confirmed' }
+      if (result[0]?.exists === false) return { status: 'not_registered' }
+      return { status: 'uncertain' }
+    } catch {
+      return { status: 'temporary_error' }
+    }
+  }
+
   async send(payload: any) {
     if (payload.connection_id !== env.WHATSAPP_CONNECTION_ID) throw new Error('Conexión desconocida.')
     const socket = this.socket
