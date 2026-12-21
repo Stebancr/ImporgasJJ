@@ -2,24 +2,21 @@
 import calendar
 import logging
 from datetime import datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from celery import shared_task
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from crmChat.models import ChatMessage, ChannelIntegration, QuickReply
+from crmChat.models import ChatMessage, ChannelIntegration
 from crmChat.apps.whatsapp_web.services import gateway_request
 from crmChat.apps.meta.services import dispatch_outbound_message
 from crmChat.realtime import publish_crm_event
 from .models import InstalledEquipment, VisitAutomation, VisitaTecnica
 from .whatsapp_notifications import matching_session
+from .notification_templates import BOGOTA, INSTALLATIONS, MAINTENANCE, is_installation, is_maintenance, render_event as render_text, recipient_allowed
 
 logger = logging.getLogger(__name__)
-BOGOTA = ZoneInfo('America/Bogota')
-INSTALLATIONS = {'instalacion_calentador', 'instalacion_secadora'}
-MAINTENANCE = {'mantenimiento_calentador', 'mantenimiento_estufa', 'mantenimiento_acumulacion', 'mantenimiento_turco', 'revision_periodica'}
 UNSENT = ('pending', 'waiting', 'failed')
 
 
@@ -82,7 +79,7 @@ def record_completion(visit_id):
     if visit.estado != 'finalizada' or visit.pdf_estado != 'generado' or not visit.pdf_final:
         return
     visit.automations.filter(kind__in=['scheduled', 'updated'], status__in=UNSENT).update(status='cancelled', error='Visita finalizada.')
-    if visit.tipo_tarea in INSTALLATIONS or visit.tipo_tarea.startswith('instalacion_'):
+    if is_installation(visit):
         report = visit.reporte
         equipment, _ = InstalledEquipment.objects.get_or_create(installation_visit=visit, defaults={
             'cliente': visit.cliente, 'equipment_type': (report.equipo_otro or report.get_equipo_display()) if report.equipo == 'otro' else report.get_equipo_display(),
@@ -90,7 +87,7 @@ def record_completion(visit_id):
             'next_maintenance_on': anniversary(visit.fecha),
         })
         ensure_reminder(equipment)
-    elif visit.equipo_mantenimiento_id and (visit.tipo_tarea in MAINTENANCE or visit.tipo_tarea.startswith('mantenimiento_')):
+    elif visit.equipo_mantenimiento_id and is_maintenance(visit):
         equipment = InstalledEquipment.objects.select_for_update().get(pk=visit.equipo_mantenimiento_id)
         if not equipment.active or equipment.cliente_id != visit.cliente_id:
             return
@@ -102,56 +99,6 @@ def record_completion(visit_id):
         equipment.cycle += 1
         equipment.save(update_fields=['last_maintenance_on', 'next_maintenance_on', 'cycle'])
         ensure_reminder(equipment)
-
-
-def technician_name(visit):
-    if not visit.tecnico:
-        return 'Pendiente de asignación'
-    return visit.tecnico.usuario_rel.nombre_completo if visit.tecnico.usuario_rel else visit.tecnico.usuario
-
-
-def render_text(event):
-    visit = event.visit
-    if event.kind in ('maintenance', 'maintenance_resend'):
-        equipment = event.equipment
-        name = 'Recordatorio de mantenimiento anual'
-        default = (
-            '¡Hola, {{nombre_cliente}}! 😊\n\n'
-            '🛠️ *¡Es momento de cuidar tu {{equipo}}!*\n\n'
-            'Tu última atención fue el {{fecha_ultima_atencion}}. Recuerda realizar el mantenimiento preventivo '
-            'para ayudar a conservar el buen funcionamiento de tu equipo.\n\n'
-            '📲 Responde a este mensaje y con gusto te ayudaremos a agendar tu mantenimiento anual.\n\n'
-            '¡Gracias por confiar en ImporGas JJ! 💙'
-        )
-        values = {'nombre_cliente': equipment.cliente.nombre, 'equipo': equipment.equipment_type,
-                  'fecha_ultima_atencion': (equipment.last_maintenance_on or equipment.installed_on).strftime('%d/%m/%Y')}
-    else:
-        name = 'Visita técnica agendada' if event.kind == 'scheduled' else 'Visita técnica actualizada'
-        verb = 'agendada' if event.kind == 'scheduled' else 'actualizada'
-        default = (
-            '¡Hola, {{nombre_cliente}}! 😊\n\n'
-            f'✅ *¡Tu visita técnica ya está {verb}!*\n\n'
-            'Te compartimos los detalles:\n'
-            '📋 Visita: {{numero_visita}}\n'
-            '🔧 Servicio: {{tipo_servicio}}\n'
-            '📅 Fecha: {{fecha_visita}}\n'
-            '🕒 Hora: {{hora_visita}}\n'
-            '👷 Técnico: {{nombre_tecnico}}\n'
-            '📍 Dirección: {{direccion}}\n\n'
-            'Si necesitas ayuda, puedes responder a este mensaje.\n'
-            '¡Gracias por confiar en ImporGas JJ! 💙'
-        )
-        values = {'nombre_cliente': visit.cliente.nombre, 'numero_visita': visit.numero_tarea,
-                  'tipo_servicio': visit.get_tipo_tarea_display(), 'nombre_tecnico': technician_name(visit),
-                  'fecha_visita': visit.fecha.strftime('%d/%m/%Y'), 'hora_visita': visit.hora.strftime('%H:%M'),
-                  'direccion': visit.cliente.direccion}
-    templates = [t for t in QuickReply.objects.filter(name=name, active=True) if 'whatsapp_web' in t.channels]
-    text = templates[0].text if len(templates) == 1 else default
-    for key, value in values.items():
-        text = text.replace('{{' + key + '}}', str(value))
-    if '{{' in text or '}}' in text:
-        raise ValueError('Plantilla inválida')
-    return text
 
 
 def transition(event, status, error='', *, delay=None):
@@ -199,6 +146,9 @@ def send_automation(pk):
         if not phone:
             transition(event, 'waiting', 'Autorización pendiente o revocada.', delay=timedelta(hours=24))
             return
+        if not recipient_allowed(phone):
+            transition(event, 'waiting', 'Destinatario fuera del alcance de la prueba de liberación.', delay=timedelta(hours=24))
+            return
         session = matching_session(phone)
         if not session:
             integrations = list(ChannelIntegration.objects.filter(channel='whatsapp_web', active=True,
@@ -242,7 +192,7 @@ def send_automation(pk):
         current_valid = fresh.equipment.active and fresh.equipment.cycle == fresh.snapshot.get('cycle')
     else:
         current_valid = current is not None and current.estado not in ('cancelada', 'finalizada') and snapshot(current) == fresh.snapshot
-    if not current_valid or not authorized(fresh):
+    if not current_valid or not authorized(fresh) or not recipient_allowed(authorized(fresh)):
         VisitAutomation.objects.filter(pk=pk, status='processing').update(status='cancelled', error='Autorización o programación modificada antes de enviar.')
         ChatMessage.objects.filter(pk=message.pk, status='queued').update(status='failed')
         return

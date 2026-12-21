@@ -10,10 +10,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.utils import timezone
 
-from crmChat.models import ChatMessage, ChatAttachment, ChatSession, ChannelIdentity, QuickReply, ChannelIntegration
+from crmChat.models import ChatMessage, ChatAttachment, ChatSession, ChannelIdentity, ChannelIntegration
 from crmChat.attachment_validation import validate_chat_upload
 from crmChat.realtime import publish_crm_event
 from .models import VisitaTecnica
+from .notification_templates import render_completion, recipient_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,9 @@ def send_notification(visit_id):
         if not phone or phone != visit.whatsapp_authorized_phone or not visit.whatsapp_authorized_at or visit.whatsapp_revoked_at:
             set_status(visit, 'manual', 'Número o autorización no verificable.')
             return
+        if not recipient_allowed(phone):
+            set_status(visit, 'manual', 'Destinatario fuera del alcance de la prueba de liberación.')
+            return
         session = matching_session(phone)
         if not session:
             integrations = list(ChannelIntegration.objects.filter(
@@ -158,48 +162,9 @@ def send_notification(visit_id):
             except Exception:
                 set_status(visit, 'error', 'PDF no disponible o inválido.')
                 return
-            values = {
-                'nombre_cliente': visit.cliente.nombre,
-                'numero_visita': visit.numero_tarea,
-                'fecha_visita': visit.fecha.strftime('%d/%m/%Y'),
-                'tipo_visita': visit.get_tipo_tarea_display(),
-            }
-            from .maintenance import INSTALLATIONS, technician_name
-            values['nombre_tecnico'] = technician_name(visit)
-            default = (
-                '¡Hola, {{nombre_cliente}}! 😊\n\n'
-                '✅ *¡Ya realizamos tu visita técnica!*\n\n'
-                '📋 Visita: {{numero_visita}}\n'
-                '🔧 Servicio: {{tipo_visita}}\n'
-                '📅 Fecha: {{fecha_visita}}\n'
-                '👷 Técnico: {{nombre_tecnico}}\n\n'
-                '📎 Te compartimos el informe técnico adjunto para que puedas consultarlo cuando lo necesites.\n\n'
-                '🛠️ Recuerda realizar el mantenimiento preventivo periódico de tu equipo. Si tienes dudas, estamos para ayudarte.\n\n'
-                '¡Gracias por confiar en ImporGas JJ! 💙'
-            )
-            template_name = 'Visita técnica finalizada'
-            if visit.tipo_tarea in INSTALLATIONS or visit.tipo_tarea.startswith('instalacion_'):
-                report = visit.reporte
-                values['equipo'] = report.equipo_otro if report.equipo == 'otro' else report.get_equipo_display()
-                values['fecha_instalacion'] = values['fecha_visita']
-                template_name = 'Instalación completada'
-                default = (
-                    '¡Hola, {{nombre_cliente}}! 😊\n\n'
-                    '✅ *¡Ya realizamos tu visita técnica y la instalación de tu {{equipo}}!*\n\n'
-                    '📋 Visita: {{numero_visita}}\n'
-                    '📅 Fecha de instalación: {{fecha_instalacion}}\n'
-                    '👷 Técnico: {{nombre_tecnico}}\n\n'
-                    '📎 Adjuntamos el informe técnico para que lo tengas a mano.\n\n'
-                    '🛠️ Recuerda realizar el mantenimiento preventivo anual para cuidar tu equipo y favorecer su buen funcionamiento. '
-                    'Cuando llegue el momento, estaremos encantados de ayudarte a agendarlo.\n\n'
-                    '¡Gracias por elegir ImporGas JJ! 💙'
-                )
-            templates = list(QuickReply.objects.filter(active=True, name=template_name))
-            templates = [template for template in templates if 'whatsapp_web' in template.channels]
-            text = templates[0].text if len(templates) == 1 else default
-            for key, value in values.items():
-                text = text.replace('{{' + key + '}}', str(value))
-            if '{{' in text or '}}' in text:
+            try:
+                text = render_completion(visit)
+            except ValueError:
                 set_status(visit, 'error', 'La plantilla contiene variables no admitidas.')
                 return
             message = ChatMessage.objects.create(session=session, text=text, sender_type='agent',

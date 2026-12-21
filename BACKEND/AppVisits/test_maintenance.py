@@ -48,6 +48,8 @@ class AnnualMaintenanceTests(TestCase):
         confirmation = ChatMessage.objects.get(client_message_id=str(event.operation_id))
         self.assertIn('¡Hola, Cliente prueba! 😊', confirmation.text)
         self.assertIn('📅 Fecha:', confirmation.text)
+        self.assertIn('📋 Visita: #', confirmation.text)
+        self.assertTrue(confirmation.text.endswith('💙 ¡Gracias por confiar en ImporGas JJ! 🧡'))
         self.assertIn('Pendiente de asignación', confirmation.text)
         self.assertNotIn('{{', confirmation.text)
         self.visit = self.complete(self.visit)
@@ -64,6 +66,8 @@ class AnnualMaintenanceTests(TestCase):
         self.assertIn('¡Ya realizamos tu visita técnica', completed.text)
         self.assertIn('📎', completed.text)
         self.assertIn('mantenimiento preventivo anual', completed.text)
+        self.assertIn('🏠 Equipo: Calentador', completed.text)
+        self.assertTrue(completed.text.endswith('💙 ¡Gracias por elegir ImporGas JJ! 🧡'))
         self.assertNotIn('{{', completed.text)
         self.assertEqual(completed.status, 'sent')
         equipment.reminders_enabled = True
@@ -80,6 +84,7 @@ class AnnualMaintenanceTests(TestCase):
         self.assertIn('¡Hola, Cliente prueba! 😊', reminder_message.text)
         self.assertIn('🛠️', reminder_message.text)
         self.assertIn('agendar tu mantenimiento anual', reminder_message.text)
+        self.assertTrue(reminder_message.text.endswith('💙 ¡Gracias por confiar en ImporGas JJ! 🧡'))
         self.assertNotIn('{{', reminder_message.text)
         self.assertEqual(gateway.call_count, 3)
         followup = VisitaTecnica.objects.create(cliente=self.customer, equipo_mantenimiento=equipment,
@@ -96,6 +101,39 @@ class AnnualMaintenanceTests(TestCase):
         self.assertEqual(data['status'], 'pending')
         self.assertIn('mantenimiento preventivo', data['last_message'])
         self.assertIsNotNone(data['sent_at'])
+
+    @override_settings(VISIT_WHATSAPP_TEST_RECIPIENT='573184663204')
+    @patch('AppVisits.maintenance.dispatch_outbound_message')
+    def test_release_recipient_guard_blocks_other_number(self, dispatch):
+        event = record_schedule(self.visit.pk)
+        send_automation(event.pk)
+        event.refresh_from_db()
+        self.assertEqual(event.status, 'waiting')
+        self.assertIn('alcance de la prueba', event.error)
+        self.assertFalse(ChatMessage.objects.filter(client_message_id=str(event.operation_id)).exists())
+        dispatch.assert_not_called()
+        self.visit = self.complete(self.visit)
+        queue_notification(self.visit.pk)
+        send_notification(self.visit.pk)
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.whatsapp_notificacion_estado, 'manual')
+        self.assertIn('alcance de la prueba', self.visit.whatsapp_notificacion_error)
+
+    def test_non_eligible_service_omits_maintenance_advice_and_empty_fields(self):
+        from .notification_templates import render_completion, render_event
+        self.visit.tipo_tarea = 'visita_urbana'
+        self.visit.cliente.direccion = ''
+        self.visit.cliente.save(update_fields=['direccion'])
+        self.visit.save(update_fields=['tipo_tarea'])
+        event = record_schedule(self.visit.pk)
+        scheduled = render_event(event)
+        self.assertNotIn('📍 Dirección:', scheduled)
+        self.assertIn('Pendiente de asignación', scheduled)
+        self.visit = self.complete(self.visit)
+        text = render_completion(self.visit)
+        self.assertNotIn('mantenimiento preventivo anual', text)
+        self.assertIn('✅ *¡Ya realizamos tu visita técnica!*', text)
+        self.assertTrue(text.endswith('💙 ¡Gracias por elegir ImporGas JJ! 🧡'))
 
     def test_reschedule_and_cancel_without_duplicate(self):
         initial = record_schedule(self.visit.pk)
