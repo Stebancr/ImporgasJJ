@@ -46,6 +46,15 @@ def _attach_gateway_media(message, data):
     with transaction.atomic():
         ChatMessage.objects.select_for_update().get(pk=message.pk)
         if media:
+            # A provider echo can contain the exact document already stored by
+            # the CRM. Preserve the original protected attachment and its audit data.
+            digest = media.get('sha256')
+            if message.direction == 'outbound' and digest:
+                originals = message.attachments.filter(metadata__sha256=digest, size=media['size']).exclude(file='')
+                for original in originals:
+                    if original.file.storage.exists(original.file.name):
+                        cache.delete(f'whatsapp-web-media:{media_id}')
+                        return
             attachment = message.attachments.filter(external_media_id=media_id).first()
             attachment = attachment or message.attachments.filter(metadata__gateway_failed=True).first()
             attachment = attachment or ChatAttachment(message=message)
@@ -211,7 +220,8 @@ class InternalWebhookView(InternalAPIView):
         if existing:
             metadata = {
                 **(existing.metadata or {}), 'gateway_message_id': message_id,
-                'origin': origin, 'event_source': event_source, 'gateway_echo_seen': True,
+                'origin': (existing.metadata or {}).get('origin') or origin,
+                'event_source': event_source, 'gateway_echo_seen': True,
             }
             update_fields = ['metadata']
             existing.metadata = metadata
