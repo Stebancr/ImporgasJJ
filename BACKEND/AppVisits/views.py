@@ -188,7 +188,15 @@ def _persist_visit_pdf(visit_id, created_files=None):
         if not pdf.startswith(b'%PDF-') or not PdfReader(io.BytesIO(pdf)).pages:
             raise ValueError('El PDF generado no es válido.')
         digest = hashlib.sha256(pdf).hexdigest()
-        name = f'visitas_pdf/{visit.pk}/{digest[:16]}/{_pdf_filename(visit)}'
+        # The report and CRM attachment share the same storage path. Keep the
+        # downloadable filename independent of the database path length limit.
+        from crmChat.models import ChatAttachment
+        prefix = f'visitas_pdf/{visit.pk}/{digest[:16]}/'
+        path_limit = min(VisitaTecnica._meta.get_field('pdf_final').max_length,
+                         ChatAttachment._meta.get_field('file').max_length)
+        filename = _pdf_filename(visit)
+        stem = filename.removesuffix('.pdf')[:path_limit - len(prefix) - 4].rstrip('-')
+        name = f'{prefix}{stem}.pdf'
         storage = visit.pdf_final.storage
         saved_new = False
         if storage.exists(name):

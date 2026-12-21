@@ -288,6 +288,18 @@ class VisitCompletionTests(APITestCase):
         self.assertIn('INICIO DESCRIPCION', combined)
         self.assertIn('FIN DESCRIPCION', combined)
 
+    def test_long_client_name_keeps_pdf_storage_path_within_crm_limit(self):
+        from crmChat.models import ChatAttachment
+        self.visit.cliente.nombre = 'Nombre de cliente excepcionalmente largo ' * 4
+        self.visit.cliente.save(update_fields=['nombre'])
+        ReporteVisita.objects.create(visita=self.visit, persona_atiende='Cliente', equipo='calentador',
+            ubicacion_equipo='cocina', motivo_servicio='Prueba', solucion_realizada='Prueba')
+        visit = _persist_visit_pdf(self.visit.pk)
+        self.assertEqual(visit.estado, 'finalizada')
+        self.assertLessEqual(len(visit.pdf_final.name), ChatAttachment._meta.get_field('file').max_length)
+        self.assertTrue(visit.pdf_final.name.endswith('.pdf'))
+        self.assertTrue(visit.pdf_final.storage.exists(visit.pdf_final.name))
+
     def test_historical_evidence_is_retained_when_pdf_is_generated(self):
         photo = SimpleUploadedFile(
             'historica.png', base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
