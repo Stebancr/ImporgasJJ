@@ -39,8 +39,8 @@ Crear una respuesta rápida activa con canal `whatsapp_web` y uno de los nombres
 |---|---|
 | Visita técnica agendada | `nombre_cliente`, `numero_visita`, `tipo_servicio`, `nombre_tecnico`, `fecha_visita`, `hora_visita`, `direccion` |
 | Visita técnica actualizada | Las mismas que agendada |
-| Visita técnica finalizada | `nombre_cliente`, `numero_visita`, `fecha_visita`, `tipo_visita`, `nombre_tecnico` |
-| Instalación completada | `nombre_cliente`, `numero_visita`, `fecha_visita`, `tipo_visita`, `equipo`, `nombre_tecnico`, `fecha_instalacion` |
+| Visita técnica finalizada | `nombre_cliente`, `numero_visita`, `fecha_visita`, `fecha_finalizacion`, `tipo_visita`, `tipo_servicio`, `equipo`, `nombre_tecnico` |
+| Instalación completada | Las mismas que visita finalizada, y `fecha_instalacion` |
 | Recordatorio de mantenimiento anual | `nombre_cliente`, `equipo`, `fecha_ultima_atencion` |
 
 Se usan delimitadores `{{variable}}`. La recomendación de mantenimiento es informativa. No se incluyen enlaces de agendamiento no confirmados.
@@ -84,3 +84,13 @@ Durante la primera ejecución se detectó el límite de 100 caracteres de la rut
 
 
 El titular confirmó la recepción de los tres mensajes. Después de la prueba, se mejoraron los textos predeterminados con saludo personalizado a partir del nombre del cliente de la visita o del equipo asociado, títulos en negrita compatibles con WhatsApp, emojis y bloques de datos legibles. Las plantillas personalizadas activas del CRM se conservan. No se realizó un segundo envío real para probar el diseño del mensaje. La automatización se volvió a desactivar tras la prueba controlada.
+
+## Liberación selectiva sobre main
+
+La rama de liberación parte de `dc672348` (main con revocación JWT y aislamiento del entorno del gateway). Se incorporaron únicamente las funcionalidades de QR, visitas y mantenimiento, preservando la renovación y revocación de Socket.IO y la versión de Zod ya corregida. Baileys conserva `7.0.0-rc14`. Se centralizaron las plantillas en `AppVisits.notification_templates`, con los cuatro mensajes definitivos, fecha de finalización en Bogotá, asteriscos simples y agradecimientos 💙 ... 🧡. Se omite dirección o equipo cuando faltan; la recomendación anual solo corresponde a instalaciones y servicios de mantenimiento elegibles. El nombre procede del cliente de la visita o equipo. Las plantillas CRM personalizadas válidas se conservan.
+
+`VISIT_WHATSAPP_TEST_RECIPIENT` permite restringir las automatizaciones nuevas y la notificación del informe a un único número normalizado durante la prueba controlada. Configuración inválida bloquea los envíos. En producción, mantener esta clave configurada y retirar el límite solo después de confirmar recepción, revisar el backlog y cancelar recordatorios sintéticos pendientes. La bandera `VISIT_WHATSAPP_AUTOMATION_ENABLED` se activa inicialmente solo para el alcance de prueba. La política reactiva sigue requiriendo interacción real del cliente y consentimiento.
+
+El PR de clientes y portada #18 contiene una migración alternativa `AppVisits.0012` y queda fuera de esta liberación; deberá reconciliar su numeración antes de una promoción futura. No se integran los PR de World Office, TCC o pagos. La revisión local mostró 262 pruebas de backend, 46 de gateway, control de JWT y auditoría de runtime del gateway aprobados. Se actualizaron dependencias compatibles del frontend para resolver los hallazgos del control obligatorio de producción.
+
+Auditoría previa del servidor: main limpio en `dc672348`, servicios de aplicación saludables; el gateway responde `logged_out`, la integración configurada está inactiva. El volumen conserva un archivo de autenticación legible con identidad, pero no acredita una sesión actualmente registrada. Se creó y verificó un respaldo privado de PostgreSQL, configuración y archivos de autenticación con permisos restrictivos y se verificó media existente. No se fuerza QR, logout o sustitución de la sesión. La prueba real exige recuperar la conexión existente y comprobar una interacción entrante auténtica; si la cuenta fue desvinculada por el proveedor, se requiere gestión explícita del administrador antes de la activación general.
