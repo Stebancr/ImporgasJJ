@@ -34,7 +34,7 @@ export default function WhatsAppWebGatewayCard() {
     const stop = () => { disposed = true; if (refreshTimer) clearInterval(refreshTimer); socket?.disconnect() }
     window.addEventListener('session:revoked', stop)
 
-    const refreshToken = async () => {
+    const refreshToken = async (reconnect = false) => {
       if (disposed || refreshing) return
       refreshing = true
       try {
@@ -70,8 +70,7 @@ export default function WhatsAppWebGatewayCard() {
           socket.connect()
         } else {
           socket.auth = { token }
-          if (socket.connected) socket.disconnect()
-          socket.connect()
+          if (reconnect && !socket.connected) socket.connect()
         }
       } catch (reason: any) {
         if (!disposed) setError(reason.response?.data?.detail ?? 'No fue posible autorizar el panel del gateway.')
@@ -83,7 +82,7 @@ export default function WhatsAppWebGatewayCard() {
     void refreshToken()
     // El token dura 120 segundos. Mantener uno reciente permite que Socket.IO
     // se autentique de nuevo si el gateway se reinicia o cambia de IP.
-    refreshTimer = setInterval(() => { void refreshToken() }, 90_000)
+    refreshTimer = setInterval(() => { void refreshToken(false) }, 90_000)
     return () => {
       window.removeEventListener('session:revoked', stop)
       disposed = true
