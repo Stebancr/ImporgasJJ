@@ -115,16 +115,32 @@ def render_text(event):
     if event.kind in ('maintenance', 'maintenance_resend'):
         equipment = event.equipment
         name = 'Recordatorio de mantenimiento anual'
-        default = ('Hola, {{nombre_cliente}}. Ha llegado el momento del mantenimiento preventivo de tu {{equipo}}, '
-                   'atendido el {{fecha_ultima_atencion}}. Responde a este mensaje para agendar tu próxima visita técnica con ImporGas JJ. Gracias por confiar en nosotros.')
+        default = (
+            '¡Hola, {{nombre_cliente}}! 😊\n\n'
+            '🛠️ *¡Es momento de cuidar tu {{equipo}}!*\n\n'
+            'Tu última atención fue el {{fecha_ultima_atencion}}. Recuerda realizar el mantenimiento preventivo '
+            'para ayudar a conservar el buen funcionamiento de tu equipo.\n\n'
+            '📲 Responde a este mensaje y con gusto te ayudaremos a agendar tu mantenimiento anual.\n\n'
+            '¡Gracias por confiar en ImporGas JJ! 💙'
+        )
         values = {'nombre_cliente': equipment.cliente.nombre, 'equipo': equipment.equipment_type,
                   'fecha_ultima_atencion': (equipment.last_maintenance_on or equipment.installed_on).strftime('%d/%m/%Y')}
     else:
         name = 'Visita técnica agendada' if event.kind == 'scheduled' else 'Visita técnica actualizada'
         verb = 'agendada' if event.kind == 'scheduled' else 'actualizada'
-        default = (f'Hola, {{{{nombre_cliente}}}}. Tu visita técnica con ImporGas JJ ha sido {verb}.\n'
-                   'Número: {{numero_visita}}\nServicio: {{tipo_servicio}}\nTécnico: {{nombre_tecnico}}\n'
-                   'Fecha: {{fecha_visita}}\nHora: {{hora_visita}}\nDirección: {{direccion}}\nGracias por confiar en nosotros.')
+        default = (
+            '¡Hola, {{nombre_cliente}}! 😊\n\n'
+            f'✅ *¡Tu visita técnica ya está {verb}!*\n\n'
+            'Te compartimos los detalles:\n'
+            '📋 Visita: {{numero_visita}}\n'
+            '🔧 Servicio: {{tipo_servicio}}\n'
+            '📅 Fecha: {{fecha_visita}}\n'
+            '🕒 Hora: {{hora_visita}}\n'
+            '👷 Técnico: {{nombre_tecnico}}\n'
+            '📍 Dirección: {{direccion}}\n\n'
+            'Si necesitas ayuda, puedes responder a este mensaje.\n'
+            '¡Gracias por confiar en ImporGas JJ! 💙'
+        )
         values = {'nombre_cliente': visit.cliente.nombre, 'numero_visita': visit.numero_tarea,
                   'tipo_servicio': visit.get_tipo_tarea_display(), 'nombre_tecnico': technician_name(visit),
                   'fecha_visita': visit.fecha.strftime('%d/%m/%Y'), 'hora_visita': visit.hora.strftime('%H:%M'),

@@ -39,6 +39,7 @@ Crear una respuesta rápida activa con canal `whatsapp_web` y uno de los nombres
 |---|---|
 | Visita técnica agendada | `nombre_cliente`, `numero_visita`, `tipo_servicio`, `nombre_tecnico`, `fecha_visita`, `hora_visita`, `direccion` |
 | Visita técnica actualizada | Las mismas que agendada |
+| Visita técnica finalizada | `nombre_cliente`, `numero_visita`, `fecha_visita`, `tipo_visita`, `nombre_tecnico` |
 | Instalación completada | `nombre_cliente`, `numero_visita`, `fecha_visita`, `tipo_visita`, `equipo`, `nombre_tecnico`, `fecha_instalacion` |
 | Recordatorio de mantenimiento anual | `nombre_cliente`, `equipo`, `fecha_ultima_atencion` |
 
@@ -74,3 +75,12 @@ Scripts reproducibles de verificación: `scripts/test_maintenance_browser.cjs` (
 No se realizó ningún envío real nuevo. La vinculación de WhatsApp validada en la tarea anterior no se utilizó para esta prueba. Los cambios permanecen en desarrollo local.
 
 Resultado final backend: 259 pruebas descubiertas y ejecutadas, 259 aprobadas, ninguna fallida ni omitida. `check` identificó cero problemas y `makemigrations --check --dry-run` no detectó cambios. Las pruebas incluyeron el agendamiento explícito sin técnico, permisos administrativos, dos workers concurrentes, reenvío manual idempotente, fecha bisiesta, renovación y consulta del último mensaje. Los contenedores temporales de worker, Beat, backend HTTP y mock se detuvieron después de la validación. PostgreSQL y Redis de CI se conservaron saludables, al igual que los registros y archivos de prueba. No se eliminaron volúmenes.
+
+### Prueba real autorizada posterior
+
+Se recuperó la conexión de desarrollo `visit-real-test` y se verificó que la cuenta vinculada correspondía al propio destinatario expresamente autorizado. La visita ficticia #1001 generó los tres mensajes mediante el transporte real Baileys. El worker ordinario comprobó primero que no existía una interacción entrante válida para ese número. La prueba de autoenvío utilizó un adaptador temporal de ejecución limitado a la sesión y visita autorizadas, sin crear entradas ficticias ni modificar el control reactivo de la aplicación. Cada mensaje quedó marcado `development_self_test` y con su UUID persistente. El gateway aceptó confirmación, instalación con PDF y recordatorio anual. El PDF fue comprobado por hash y se registró un único adjunto. El vencimiento efectivo del equipo es 2027-12-21; el vencimiento de la operación se adelantó temporalmente para la prueba y se restauró posteriormente. Se verificaron tres mensajes y tres UUID únicos; no se reenvió ninguna operación.
+
+Durante la primera ejecución se detectó el límite de 100 caracteres de la ruta de almacenamiento compartida con los adjuntos del CRM. Se ajustó la ruta interna al límite de ambos campos conservando el nombre de descarga, y se añadió una prueba con un nombre de cliente largo. La confirmación aceptada se conservó y se continuó únicamente con los dos envíos pendientes.
+
+
+El titular confirmó la recepción de los tres mensajes. Después de la prueba, se mejoraron los textos predeterminados con saludo personalizado a partir del nombre del cliente de la visita o del equipo asociado, títulos en negrita compatibles con WhatsApp, emojis y bloques de datos legibles. Las plantillas personalizadas activas del CRM se conservan. No se realizó un segundo envío real para probar el diseño del mensaje. La automatización se volvió a desactivar tras la prueba controlada.
