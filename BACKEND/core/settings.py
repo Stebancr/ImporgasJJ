@@ -199,7 +199,9 @@ CELERY_TASK_TIME_LIMIT = config('CELERY_TASK_TIME_LIMIT', default=120, cast=int)
 CELERY_TASK_SOFT_TIME_LIMIT = config('CELERY_TASK_SOFT_TIME_LIMIT', default=110, cast=int)
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_TIMEZONE = 'America/Bogota'
+VISIT_WHATSAPP_AUTOMATION_ENABLED = config('VISIT_WHATSAPP_AUTOMATION_ENABLED', default=False, cast=bool)
 CELERY_BEAT_SCHEDULE = {
+    'recover-visit-automations': {'task': 'AppVisits.maintenance.recover_automations', 'schedule': timedelta(minutes=2)},
     'recover-visit-whatsapp': {'task': 'AppVisits.whatsapp_notifications.recover_pending', 'schedule': timedelta(minutes=2)},
     'recover-transactional-emails': {'task': 'transactional_mail.tasks.recover_pending', 'schedule': timedelta(minutes=2)},
     'recover-pending-tcc-shipments': {'task': 'shipping.tasks.recover_pending_shipments', 'schedule': timedelta(minutes=5)},

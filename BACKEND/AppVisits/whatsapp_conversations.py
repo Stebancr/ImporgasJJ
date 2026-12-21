@@ -5,7 +5,6 @@ from rest_framework.exceptions import ValidationError
 
 from crmChat.models import CRMContact, ChannelIdentity, ChannelIntegration, ChatSession, ChatAuditEvent
 from crmChat.apps.whatsapp_web.jids import normalize_user_jid
-from crmChat.apps.whatsapp_web.services import gateway_request
 
 
 @transaction.atomic
@@ -47,6 +46,7 @@ def open_visit_conversation(visit, actor):
         if integration.connection_status != 'connected':
             raise ValidationError({'error': 'Gateway desconectado.'})
         try:
+            from crmChat.apps.whatsapp_web.services import gateway_request
             result = gateway_request('/internal/whatsapp/check-number/', {
                 'connection_id': integration.external_account_id, 'phone': phone})
         except Exception:

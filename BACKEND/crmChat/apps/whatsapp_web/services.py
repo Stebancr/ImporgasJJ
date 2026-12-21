@@ -46,10 +46,13 @@ def send_message(message, payload):
     # repetirse después de restaurar un respaldo mientras el gateway conserva
     # su caché persistente. Guardar un UUID aleatorio en la propia fila hace
     # que los reintentos sean estables sin reutilizar claves de otra instalación.
+    stable_visit_operation = (message.metadata or {}).get('origin') in ('visit_completion', 'visit_automation')
     stored_client_id = message.client_message_id or (message.metadata or {}).get('client_message_id')
     try:
         client_message_id = str(uuid.UUID(str(stored_client_id)))
     except (ValueError, TypeError, AttributeError):
+        if stable_visit_operation:
+            raise MetaAPIError('Identificador de notificación inválido.') from None
         client_message_id = str(uuid.uuid4())
 
     def persist_client_id(value):
@@ -59,7 +62,7 @@ def send_message(message, payload):
         message.save(update_fields=['client_message_id', 'metadata'])
 
     if ChatMessage.objects.filter(client_message_id=client_message_id).exclude(pk=message.pk).exists():
-        if message.metadata.get('origin') == 'visit_completion':
+        if stable_visit_operation:
             raise MetaAPIError('Conflicto de identidad de notificación.')
         client_message_id = str(uuid.uuid4())
     persist_client_id(client_message_id)
@@ -96,7 +99,7 @@ def send_message(message, payload):
             raise MetaAPIError(
                 'La confirmación de WhatsApp ya está asociada a otro registro de esta misma operación.',
             )
-        if attempt:
+        if attempt or stable_visit_operation:
             raise MetaAPIError(
                 'WhatsApp devolvió un identificador externo asociado a otra operación.',
             )

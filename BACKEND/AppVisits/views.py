@@ -178,6 +178,8 @@ def _persist_visit_pdf(visit_id, created_files=None):
             if VisitaTecnica.objects.filter(pk=visit.pk).exclude(estado=VisitaTecnica.ESTADO_FINALIZADA).exists():
                 visit.pdf_estado = 'generado'
                 visit.save(update_fields=['estado', 'pdf_estado', 'fecha_actualizacion'])
+            from .maintenance import record_completion
+            record_completion(visit_id)
             transaction.on_commit(lambda: _purge_temporary_images(visit_id), robust=True)
             return visit
         if visit.evidencias.filter(es_temporal=True, imagen='').exists():
@@ -221,6 +223,8 @@ def _persist_visit_pdf(visit_id, created_files=None):
             if saved_new:
                 storage.delete(name)
             raise
+        from .maintenance import record_completion
+        record_completion(visit_id)
         transaction.on_commit(lambda: _purge_temporary_images(visit_id), robust=True)
     return visit
 
@@ -455,6 +459,9 @@ class VisitaListCreateView(APIView):
                         visita.save(update_fields=['pdf_estado', 'pdf_error'])
                     else:
                         transaction.on_commit(lambda visit_id=visita.pk: _save_pdf_and_notify(visit_id), robust=True)
+                if not complete_now:
+                    from .maintenance import record_schedule
+                    record_schedule(visita.pk)
                 if visita.tecnico_id and not complete_now:
                     _schedule_visit_assignment_notification(visita.pk)
             return Response(VisitaDetailSerializer(visita).data, status=201)
@@ -512,6 +519,8 @@ class VisitaDetailView(APIView):
                     valor_anterior=previous_cost, valor_nuevo=visita.valor_visita, motivo=str(motivo).strip(),
                 )
                 ReporteVisita.objects.filter(visita=visita).update(valor_servicio=visita.valor_visita)
+            from .maintenance import record_schedule
+            record_schedule(visita.pk)
             if visita.tecnico_id and visita.tecnico_id != previous_technician_id:
                 _schedule_visit_assignment_notification(visita.pk)
             return Response(VisitaDetailSerializer(v).data)
@@ -527,6 +536,9 @@ class VisitaDetailView(APIView):
         v, err = self._get_visita(pk, request.user)
         if err:
             return err
+        if hasattr(v, 'installed_equipment') or (v.equipo_mantenimiento_id and v.estado == 'finalizada'):
+            return Response({'error': 'La visita pertenece al historial de mantenimiento del equipo.'}, status=409)
+        v.automations.filter(status__in=['pending', 'waiting', 'failed']).update(status='cancelled', error='Visita eliminada.')
         v.delete()
         return Response(status=204)
 
@@ -1513,6 +1525,12 @@ class VisitWhatsAppView(APIView):
                 visit.whatsapp_consent_source = source.strip()
                 visit.save(update_fields=['whatsapp_authorized_phone', 'whatsapp_authorized_at',
                     'whatsapp_revoked_at', 'whatsapp_consent_source'])
+                from .maintenance import record_schedule, enqueue
+                event = record_schedule(visit.pk)
+                if event and event.status == 'waiting':
+                    event.next_attempt = None
+                    event.save(update_fields=['next_attempt'])
+                    transaction.on_commit(lambda: enqueue(event.pk), robust=True)
             elif action == 'revoke':
                 visit.whatsapp_revoked_at = timezone.now()
                 visit.save(update_fields=['whatsapp_revoked_at'])

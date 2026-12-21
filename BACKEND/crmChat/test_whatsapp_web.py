@@ -401,3 +401,19 @@ class WhatsAppWebAdminAndOutboundTests(APITestCase):
         self.assertNotEqual(first_client_id, second_client_id)
         message.refresh_from_db()
         self.assertEqual(message.client_message_id, second_client_id)
+
+    @patch('crmChat.apps.whatsapp_web.services.gateway_request')
+    def test_visit_automation_never_rotates_uuid_on_external_collision(self, gateway):
+        from crmChat.apps.meta.services import MetaAPIError
+        integration = ChannelIntegration.objects.create(name='Gateway', channel='whatsapp_web', active=True, external_account_id='primary')
+        session = ChatSession.objects.create(integration=integration, channel='whatsapp_web', external_thread_id='573001112233@s.whatsapp.net')
+        ChatMessage.objects.create(session=session, text='Histórico', sender_type='agent', direction='outbound', external_message_id='ww:primary:previous-id')
+        operation = str(uuid.uuid4())
+        message = ChatMessage.objects.create(session=session, text='Recordatorio', sender_type='agent', direction='outbound',
+            client_message_id=operation, metadata={'origin': 'visit_automation'})
+        gateway.return_value = {'external_message_id': 'previous-id', 'status': 'sent'}
+        with self.assertRaises(MetaAPIError):
+            send_message(message, {})
+        gateway.assert_called_once()
+        message.refresh_from_db()
+        self.assertEqual(message.client_message_id, operation)

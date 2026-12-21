@@ -1,8 +1,11 @@
 from django.urls import path
 from . import views
 from .offline import SincronizarVisitaView
+from .maintenance_views import EquipmentList, EquipmentAction
 
 urlpatterns = [
+    path('mantenimientos/', EquipmentList.as_view(), name='visitas-maintenance-list'),
+    path('mantenimientos/<int:pk>/', EquipmentAction.as_view(), name='visitas-maintenance-action'),
     path('<int:pk>/whatsapp/', views.VisitWhatsAppView.as_view(), name='visitas-whatsapp'),
     path('tipos/', views.TiposVisitaView.as_view(), name='visitas-tipos'),
     path('tipos/<int:pk>/', views.TipoVisitaDetailView.as_view(), name='visitas-tipo-detail'),

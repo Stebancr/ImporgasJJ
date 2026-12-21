@@ -1,4 +1,5 @@
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 import re
 
 from django.utils import timezone
@@ -181,6 +182,10 @@ class VisitaDetailSerializer(serializers.ModelSerializer):
     costo_final = MonetaryNumberField(source='valor_visita', max_digits=12, decimal_places=2, read_only=True)
     whatsapp_gateway_status = serializers.SerializerMethodField()
     whatsapp_delivery_status = serializers.SerializerMethodField()
+    whatsapp_schedule_status = serializers.SerializerMethodField()
+
+    def get_whatsapp_schedule_status(self, obj):
+        return obj.automations.filter(kind__in=['scheduled', 'updated']).values('kind', 'status', 'error', 'sent_at', 'last_attempt').first()
 
     def get_whatsapp_gateway_status(self, obj):
         from crmChat.models import ChannelIntegration
@@ -274,6 +279,7 @@ class VisitaCreateSerializer(serializers.Serializer):
         error_messages={'required': 'Este campo es obligatorio.', 'blank': 'Este campo es obligatorio.'},
     )
     cliente_indicaciones_llegada = serializers.CharField(required=False, allow_blank=True, default='')
+    whatsapp_consent_source = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
     # Visita
     tipo_tarea = serializers.CharField(
         max_length=50,
@@ -292,7 +298,7 @@ class VisitaCreateSerializer(serializers.Serializer):
     )
     tecnico_id = serializers.IntegerField(
         required=True,
-        allow_null=False,
+        allow_null=True,
         error_messages={
             'required': 'Debe seleccionar un técnico.',
             'null': 'Debe seleccionar un técnico.',
@@ -330,11 +336,13 @@ class VisitaCreateSerializer(serializers.Serializer):
         return value
 
     def validate_fecha(self, value):
-        if value < timezone.localdate():
+        if value < timezone.localdate(timezone=ZoneInfo('America/Bogota')):
             raise serializers.ValidationError('La fecha de la visita no puede ser anterior al día actual.')
         return value
 
     def validate_tecnico_id(self, value):
+        if value is None:
+            return value
         if not Credenciales.objects.filter(pk=value, tipo_usuario=1, estado=1).exists():
             raise serializers.ValidationError('Debe seleccionar un técnico válido y activo.')
         return value
@@ -349,7 +357,7 @@ class VisitaCreateSerializer(serializers.Serializer):
             indicaciones_llegada=validated_data.get('cliente_indicaciones_llegada', ''),
         )
         tecnico_id = validated_data.get('tecnico_id')
-        tecnico = Credenciales.objects.get(id=tecnico_id, tipo_usuario=1, estado=1)
+        tecnico = Credenciales.objects.get(id=tecnico_id, tipo_usuario=1, estado=1) if tecnico_id is not None else None
         creado_por = self.context.get('request').user if self.context.get('request') else None
         visita = VisitaTecnica.objects.create(
             cliente=cliente,
@@ -365,6 +373,15 @@ class VisitaCreateSerializer(serializers.Serializer):
             creado_por=creado_por,
             pdf_estado='pendiente',
         )
+        if validated_data.get('whatsapp_consent_source'):
+            from .views import _normalized_colombian_phone
+            phone = _normalized_colombian_phone(cliente.telefono)
+            if not phone:
+                raise serializers.ValidationError({'whatsapp_consent_source': 'Teléfono de WhatsApp inválido.'})
+            visita.whatsapp_authorized_phone = phone
+            visita.whatsapp_authorized_at = timezone.now()
+            visita.whatsapp_consent_source = validated_data['whatsapp_consent_source']
+            visita.save(update_fields=['whatsapp_authorized_phone', 'whatsapp_authorized_at', 'whatsapp_consent_source'])
         return visita
 
 
@@ -395,12 +412,12 @@ class VisitaUpdateSerializer(serializers.ModelSerializer):
         return instance
 
     def validate_fecha(self, value):
-        if value < timezone.localdate():
+        if value < timezone.localdate(timezone=ZoneInfo('America/Bogota')):
             raise serializers.ValidationError('La fecha de la visita no puede ser anterior al día actual.')
         return value
 
     def validate_tecnico(self, value):
-        if value is None or value.tipo_usuario != 1 or value.estado != 1:
+        if value is not None and (value.tipo_usuario != 1 or value.estado != 1):
             raise serializers.ValidationError('Debe seleccionar un técnico válido y activo.')
         return value
 

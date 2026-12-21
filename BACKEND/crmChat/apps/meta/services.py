@@ -765,7 +765,7 @@ def dispatch_outbound_message(message):
         return _dispatch_outbound_message(message)
     except Exception as exc:
         message.refresh_from_db()
-        uncertain = message.metadata.get('origin') == 'visit_completion' or (message.session.channel in ('facebook', 'instagram')
+        uncertain = message.metadata.get('origin') in ('visit_completion', 'visit_automation') or (message.session.channel in ('facebook', 'instagram')
                      and not message.metadata.get('error_code')
                      and (isinstance(exc.__cause__, requests.RequestException)
                           or getattr(exc, 'phase', '') == 'delivery_confirmation'
@@ -816,7 +816,7 @@ def _dispatch_outbound_message(message):
         raise MetaAPIError('No se permite enviar mensajes sin un mensaje entrante previo de Meta.')
     if not session.integration or not session.integration.active:
         message.status = 'failed'
-        message.metadata = {'error': 'Integración inactiva o inexistente.'}
+        message.metadata = {**message.metadata, 'error': 'Integración inactiva o inexistente.'}
         message.save(update_fields=['status', 'metadata'])
         raise MetaAPIError('La conversación no tiene una integración activa.')
 

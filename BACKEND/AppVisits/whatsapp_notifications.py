@@ -169,7 +169,19 @@ def send_notification(visit_id):
                 'Visita: {{numero_visita}}\nFecha: {{fecha_visita}}\n'
                 'Servicio: {{tipo_visita}}\nAdjuntamos el informe técnico. Gracias por confiar en ImporGas JJ.'
             )
-            templates = list(QuickReply.objects.filter(active=True, name='Visita técnica finalizada'))
+            from .maintenance import INSTALLATIONS, technician_name
+            template_name = 'Visita técnica finalizada'
+            if visit.tipo_tarea in INSTALLATIONS or visit.tipo_tarea.startswith('instalacion_'):
+                report = visit.reporte
+                values['equipo'] = report.equipo_otro if report.equipo == 'otro' else report.get_equipo_display()
+                values['nombre_tecnico'] = technician_name(visit)
+                values['fecha_instalacion'] = values['fecha_visita']
+                template_name = 'Instalación completada'
+                default = ('Hola, {{nombre_cliente}}. La instalación de tu {{equipo}} ha finalizado.\n'
+                           'Visita: {{numero_visita}}\nFecha: {{fecha_instalacion}}\nTécnico: {{nombre_tecnico}}\n'
+                           'Adjuntamos el informe técnico. Te recomendamos agendar el mantenimiento preventivo anual con ImporGas JJ. '
+                           'Gracias por confiar en nosotros.')
+            templates = list(QuickReply.objects.filter(active=True, name=template_name))
             templates = [template for template in templates if 'whatsapp_web' in template.channels]
             text = templates[0].text if len(templates) == 1 else default
             for key, value in values.items():

@@ -1,3 +1,4 @@
+import uuid
 from django.db import models
 from django.db.models import Q
 
@@ -75,6 +76,7 @@ class VisitaTecnica(models.Model):
         on_delete=models.CASCADE,
         related_name='visitas',
     )
+    equipo_mantenimiento = models.ForeignKey('InstalledEquipment', null=True, blank=True, on_delete=models.PROTECT, related_name='maintenance_visits')
     tipo_tarea = models.CharField(max_length=50)
     tipo_tarea_etiqueta = models.CharField(max_length=150, blank=True)
     fecha = models.DateField()
@@ -260,3 +262,50 @@ class CambioCostoVisita(models.Model):
     class Meta:
         db_table = 'visita_cambio_costo'
         ordering = ['-cambiado_en']
+
+
+class InstalledEquipment(models.Model):
+    cliente = models.ForeignKey(ClienteVisita, on_delete=models.PROTECT, related_name='installed_equipment')
+    installation_visit = models.OneToOneField(VisitaTecnica, on_delete=models.PROTECT, related_name='installed_equipment')
+    equipment_type = models.CharField(max_length=100)
+    brand = models.CharField(max_length=100, blank=True)
+    reference = models.CharField(max_length=100, blank=True)
+    serial_number = models.CharField(max_length=100, blank=True)
+    address = models.TextField()
+    installed_on = models.DateField()
+    last_maintenance_on = models.DateField(null=True, blank=True)
+    next_maintenance_on = models.DateField(db_index=True)
+    maintenance_interval_years = models.PositiveSmallIntegerField(default=1)
+    cycle = models.PositiveIntegerField(default=1)
+    active = models.BooleanField(default=True)
+    reminders_enabled = models.BooleanField(default=False)
+    authorized_phone = models.CharField(max_length=12, blank=True)
+    authorized_at = models.DateTimeField(null=True, blank=True)
+    consent_source = models.CharField(max_length=200, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(maintenance_interval_years__gte=1, maintenance_interval_years__lte=10), name='equipment_interval_valid')]
+
+
+class VisitAutomation(models.Model):
+    KIND = [('scheduled', 'Agendada'), ('updated', 'Actualizada'), ('maintenance', 'Mantenimiento'), ('maintenance_resend', 'Reenvío manual')]
+    STATES = [(value, value) for value in ('pending', 'waiting', 'processing', 'sent', 'failed', 'uncertain', 'cancelled')]
+    visit = models.ForeignKey(VisitaTecnica, null=True, on_delete=models.SET_NULL, related_name='automations')
+    equipment = models.ForeignKey(InstalledEquipment, null=True, blank=True, on_delete=models.PROTECT, related_name='reminders')
+    kind = models.CharField(max_length=20, choices=KIND)
+    event_key = models.CharField(max_length=100, unique=True)
+    operation_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    snapshot = models.JSONField(default=dict)
+    due_at = models.DateTimeField(db_index=True)
+    status = models.CharField(max_length=20, choices=STATES, default='pending', db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_attempt = models.DateTimeField(null=True, blank=True)
+    next_attempt = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        indexes = [models.Index(fields=['status', 'due_at'], name='visit_automation_due_idx')]
