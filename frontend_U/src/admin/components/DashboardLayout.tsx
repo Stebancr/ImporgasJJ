@@ -49,6 +49,7 @@ const navigation: NavItem[] = [
   { name: 'Ordenes',     href: '/admin/ordenes',    icon: ShoppingCart },
   { name: 'Usuarios',    href: '/admin/usuarios',     icon: Users, roles: ['admin'] },
   { name: 'Visitas',     href: '/admin/visitas',    icon: Wrench, roles: ['admin'] },
+  { name: 'Mantenimientos', href: '/admin/mantenimientos', icon: Wrench, roles: ['admin'] },
   { name: 'CRM Chat',    href: '/admin/chat',       icon: MessageSquare, roles: ['admin'] },
   { name: 'Plantillas CRM', href: '/admin/chat/plantillas', icon: MessageSquare, roles: ['admin'] },
   { name: 'Canales Meta', href: '/admin/chat/integraciones', icon: Settings, roles: ['admin'] },

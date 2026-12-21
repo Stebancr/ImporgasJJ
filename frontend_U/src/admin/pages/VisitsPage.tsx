@@ -82,7 +82,6 @@ const validateVisitForm = (data: CreateVisitaData, editing: boolean): VisitFormE
   required('tipo_tarea', data.tipo_tarea)
   required('fecha', data.fecha)
   required('hora', data.hora)
-  if (!data.tecnico_id) errors.tecnico_id = 'Debe seleccionar un técnico.'
   if (data.valor_visita != null && !Number.isFinite(data.valor_visita)) errors.valor_visita = 'Valor inválido.'
   else if (data.valor_visita != null && data.valor_visita < 0) errors.valor_visita = 'El valor de la visita no puede ser negativo.'
   if (data.fecha && data.fecha < format(new Date(), 'yyyy-MM-dd')) {
@@ -748,6 +747,11 @@ export default function VisitsPage() {
                   <Textarea rows={2} value={form.cliente_direccion} onChange={(e) => setField('cliente_direccion', e.target.value)} />
                   {fieldError('cliente_direccion')}
                 </div>
+                <div className="col-span-2">
+                  <Label htmlFor="visit-whatsapp-consent">Evidencia de autorización de WhatsApp (opcional)</Label>
+                  <Input id="visit-whatsapp-consent" maxLength={200} value={form.whatsapp_consent_source || ''} onChange={e => setField('whatsapp_consent_source', e.target.value)} />
+                  <p className="text-xs text-muted-foreground">Registra cómo el cliente aceptó recibir avisos de esta visita.</p>
+                </div>
               </>
             )}
             {editOpen && <div className="col-span-2">
@@ -777,13 +781,14 @@ export default function VisitsPage() {
               {fieldError('tipo_tarea')}
             </div>
             <div>
-              <Label>Técnico asignado *</Label>
+              <Label>Técnico asignado</Label>
               <Select
-                value={form.tecnico_id != null ? String(form.tecnico_id) : undefined}
-                onValueChange={(v) => setField('tecnico_id', Number(v))}
+                value={form.tecnico_id != null ? String(form.tecnico_id) : "pending"}
+                onValueChange={(v) => setField('tecnico_id', v === 'pending' ? null : Number(v))}
               >
                 <SelectTrigger><SelectValue placeholder="Seleccione un técnico" /></SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="pending">Pendiente de asignación</SelectItem>
                   {tecnicos.map((t) => (
                     <SelectItem key={t.id} value={String(t.id)}>{t.nombre_completo || t.usuario}</SelectItem>
                   ))}
@@ -972,6 +977,7 @@ export default function VisitsPage() {
                 <p className="text-sm">Autorización: {selectedVisit.whatsapp_authorized_at && !selectedVisit.whatsapp_revoked_at ? 'Registrada' : 'Pendiente'}</p>
                 <p className="text-sm">Gateway: {selectedVisit.whatsapp_gateway_status === "connected" ? "Conectado" : "No conectado"}</p>
                 {selectedVisit.whatsapp_delivery_status && <p className="text-sm">Estado CRM: {selectedVisit.whatsapp_delivery_status}</p>}
+                {selectedVisit.whatsapp_schedule_status && <p className="text-sm">Agendamiento: {({ pending: "Pendiente", waiting: "En espera", processing: "En proceso", sent: "Aceptado", failed: "Fallido", uncertain: "Incierto", cancelled: "Cancelado" } as Record<string, string>)[selectedVisit.whatsapp_schedule_status.status] || selectedVisit.whatsapp_schedule_status.status}{selectedVisit.whatsapp_schedule_status.error && ` — ${selectedVisit.whatsapp_schedule_status.error}`}</p>}
                 <p className="text-sm">Estado: {selectedVisit.whatsapp_notificacion_estado || 'Pendiente'}</p>
                 {selectedVisit.whatsapp_notificacion_error && <p role="status" className="text-sm text-amber-700">{selectedVisit.whatsapp_notificacion_error}</p>}
                 {selectedVisit.whatsapp_last_attempt && <p className="text-sm">Último intento: {new Date(selectedVisit.whatsapp_last_attempt).toLocaleString()}</p>}
@@ -984,7 +990,7 @@ export default function VisitsPage() {
                     } catch { window.alert('No fue posible abrir la conversación. Verifica el teléfono y la autorización.') }
                   }}>Abrir conversación de WhatsApp</Button>
                   <Button type="button" variant="outline" onClick={async () => {
-                    const evidence = window.prompt('Registra cómo el cliente autorizó recibir el informe en este teléfono.')
+                    const evidence = window.prompt('Registra cómo el cliente autorizó recibir avisos y el informe de esta visita en este teléfono.')
                     if (!evidence?.trim()) return
                     try { setSelectedVisit(await visitsService.whatsapp(selectedVisit.id, 'authorize', evidence.trim())) }
                     catch { window.alert('No fue posible registrar la autorización.') }

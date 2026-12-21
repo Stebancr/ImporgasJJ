@@ -59,6 +59,7 @@ export interface VisitaDetalle extends VisitaItem {
   evidencias: EvidenciaFoto[]
   whatsapp_gateway_status?: string
   whatsapp_delivery_status?: string | null
+  whatsapp_schedule_status?: { kind: string; status: string; error: string; sent_at: string | null; last_attempt: string | null } | null
   whatsapp_authorized_phone?: string
   whatsapp_authorized_at?: string | null
   whatsapp_revoked_at?: string | null
@@ -107,6 +108,7 @@ export interface EvidenciaFoto {
 }
 
 export interface CreateVisitaData {
+  whatsapp_consent_source?: string
   cliente_nombre: string
   cliente_identificacion?: string
   cliente_telefono?: string
@@ -189,6 +191,7 @@ export const visitsService = {
     Object.entries(data).forEach(([key, value]) => {
       if (value !== null && value !== undefined) body.append(key, String(value))
     })
+    if (data.tecnico_id == null) body.append('tecnico_id', '')
     body.append('completar_ahora', String(completeNow))
     if (completeNow) body.append('reporte', JSON.stringify(report))
     photos.forEach((photo) => body.append('fotos', photo))
