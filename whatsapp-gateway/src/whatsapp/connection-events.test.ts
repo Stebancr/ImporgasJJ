@@ -14,11 +14,13 @@ const mocks = vi.hoisted(() => {
     crmPost: vi.fn().mockResolvedValue({}), toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,qr'),
     processIncoming: vi.fn().mockResolvedValue('processed'),
     sendOutbound: vi.fn(),
+    fetchLatestWaWebVersion: vi.fn(),
   }
 })
 
 vi.mock('@whiskeysockets/baileys', () => ({
   default: mocks.makeWASocket,
+  fetchLatestWaWebVersion: mocks.fetchLatestWaWebVersion,
   Browsers: { ubuntu: () => ['IMPORGAS', 'Chrome', '1'] },
   DisconnectReason: { 401: 'loggedOut', 500: 'badSession', 515: 'restartRequired', loggedOut: 401, badSession: 500, restartRequired: 515 },
   makeCacheableSignalKeyStore: (keys: unknown) => keys,
@@ -42,6 +44,7 @@ describe('Baileys connection events', () => {
   beforeEach(() => {
     mocks.handlers.clear()
     mocks.makeWASocket.mockClear()
+    mocks.fetchLatestWaWebVersion.mockReset().mockResolvedValue({ isLatest: true, version: [2, 3000, 12345] })
     mocks.clearAuthState.mockClear()
     mocks.saveCreds.mockClear()
     mocks.crmPost.mockClear()
@@ -51,6 +54,17 @@ describe('Baileys connection events', () => {
     mocks.socket.profilePictureUrl.mockClear()
   })
   afterEach(() => vi.useRealTimers())
+
+  it('uses the current official WhatsApp Web protocol version', async () => {
+    await new ConnectionManager().connect()
+    expect(mocks.makeWASocket).toHaveBeenCalledWith(expect.objectContaining({ version: [2, 3000, 12345] }))
+  })
+
+  it('retains the bundled protocol when the official lookup fails', async () => {
+    mocks.fetchLatestWaWebVersion.mockResolvedValue({ isLatest: false, version: [2, 3000, 12345] })
+    await new ConnectionManager().connect()
+    expect(mocks.makeWASocket).toHaveBeenCalledWith(expect.not.objectContaining({ version: expect.anything() }))
+  })
 
   it('publishes a temporary QR and then marks it expired', async () => {
     vi.useFakeTimers()

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { Boom } from '@hapi/boom'
-import makeWASocket, { Browsers, DisconnectReason, makeCacheableSignalKeyStore } from '@whiskeysockets/baileys'
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, makeCacheableSignalKeyStore } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import QRCode from 'qrcode'
 import { env } from '../config/env.js'
@@ -125,10 +125,23 @@ export class ConnectionManager extends EventEmitter {
     const { state, saveCreds } = await loadAuthState(env.WHATSAPP_CONNECTION_ID)
     await this.ensureOutboundState()
     if (generation !== this.generation) return
+    // The version bundled with Baileys can expire before its next release.
+    let version: [number, number, number] | undefined
+    try {
+      const current = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(8000) })
+      if (current.isLatest && current.version.length === 3 && current.version.every(Number.isSafeInteger)) {
+        version = current.version
+      }
+    } catch {
+      // Keep the library default when the official version lookup is unavailable.
+    }
+    if (generation !== this.generation) return
+    console.log(JSON.stringify({ event: 'gateway.protocol_version', source: version ? 'whatsapp_web' : 'bundled', version }))
     const logger = pino({ level: 'silent' })
     const sock = makeWASocket({
       auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
       logger,
+      ...(version ? { version } : {}),
       browser: Browsers.ubuntu('IMPORGAS CRM'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
