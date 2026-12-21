@@ -1168,10 +1168,10 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     )
 
     styles = getSampleStyleSheet()
-    bold = ParagraphStyle('bold', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=9)
-    normal = ParagraphStyle('normal', parent=styles['Normal'], fontName='Helvetica', fontSize=8)
+    bold = ParagraphStyle('bold', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=9, splitLongWords=1)
+    normal = ParagraphStyle('normal', parent=styles['Normal'], fontName='Helvetica', fontSize=8, splitLongWords=1)
     title_style = ParagraphStyle('title', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=11, alignment=TA_CENTER)
-    small = ParagraphStyle('small', parent=styles['Normal'], fontName='Helvetica', fontSize=7)
+    small = ParagraphStyle('small', parent=styles['Normal'], fontName='Helvetica', fontSize=7, splitLongWords=1)
     italic_small = ParagraphStyle('italic_small', parent=styles['Normal'], fontName='Helvetica-Oblique', fontSize=7, alignment=TA_JUSTIFY)
 
     r = visita.reporte
@@ -1188,7 +1188,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     )
 
     story = []
-    w = A4[0] - 3 * cm  # usable width
+    w = doc.width - 12  # SimpleDocTemplate frame has six points of padding on each side.
 
     # Copia versionada del PNG oficial; la generación no depende del frontend
     # en ejecución ni de descargas externas.
@@ -1198,7 +1198,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     with PILImage.open(logo_buffer) as logo_source:
         logo_ratio = logo_source.height / logo_source.width
     logo_buffer.seek(0)
-    logo_height = 2.75 * cm
+    logo_height = min(2.75 * cm, (3.5 * cm - 12) * logo_ratio)
     logo = RLImage(logo_buffer, width=logo_height / logo_ratio, height=logo_height)
 
     # ── Header ──
@@ -1250,7 +1250,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
         [Paragraph('<b>Teléfono</b>', small), Paragraph(escape(c.telefono or ''), normal)],
         [Paragraph('<b>Email</b>', small), Paragraph(escape(c.correo or ''), normal)],
     ]
-    ci_table = Table(ci_data, colWidths=[w * 0.3, w * 0.7])
+    ci_table = Table(ci_data, colWidths=[w * 0.3, w * 0.7], splitInRow=1)
     ci_table.setStyle(TableStyle([
         ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1268,14 +1268,16 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     hora_str = str(visita.hora)[:5] if visita.hora else ''
 
     act_data = [
-        ['Para', tecnico_nombre, 'Tipo de tarea', visita.get_tipo_tarea_display()],
-        ['Fecha', fecha_str, 'Estado', visita.get_estado_display()],
-        ['Dirección', Paragraph(escape(c.direccion), normal), '', ''],
-        ['Descripción de la tarea', Paragraph(escape(visita.descripcion or ''), normal), '', ''],
-        ['Reporte de ejecución', Paragraph(escape(r.solucion_realizada if r else ''), normal), '', ''],
-        ['Creada por', Paragraph(escape(creator_name), normal), '', ''],
+        [Paragraph('Para', normal), Paragraph(escape(tecnico_nombre), normal),
+         Paragraph('Tipo de tarea', normal), Paragraph(escape(visita.get_tipo_tarea_display()), normal)],
+        [Paragraph('Fecha', normal), Paragraph(escape(fecha_str), normal),
+         Paragraph('Estado', normal), Paragraph(escape(visita.get_estado_display()), normal)],
+        [Paragraph('Dirección', normal), Paragraph(escape(c.direccion), normal), '', ''],
+        [Paragraph('Descripción de la tarea', normal), Paragraph(escape(visita.descripcion or ''), normal), '', ''],
+        [Paragraph('Reporte de ejecución', normal), Paragraph(escape(r.solucion_realizada if r else ''), normal), '', ''],
+        [Paragraph('Creada por', normal), Paragraph(escape(creator_name), normal), '', ''],
     ]
-    act_table = Table(act_data, colWidths=[w * 0.18, w * 0.32, w * 0.18, w * 0.32])
+    act_table = Table(act_data, colWidths=[w * 0.18, w * 0.32, w * 0.18, w * 0.32], splitInRow=1)
     act_table.setStyle(TableStyle([
         ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1286,7 +1288,9 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
         ('SPAN', (1, 4), (3, 4)),
         ('SPAN', (1, 5), (3, 5)),
         ('FONTSIZE', (0, 0), (-1, -1), 8),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('LEFTPADDING', (0, 0), (-1, -1), 4),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
         ('TOPPADDING', (0, 0), (-1, -1), 2),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
     ]))
@@ -1321,7 +1325,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
              Paragraph('<b>Motivo del servicio</b>', small)],
             [Paragraph(escape(ubicacion_val or ''), normal), Paragraph(escape(r.motivo_servicio or ''), normal)],
         ]
-        form_table = Table(form_data, colWidths=[w * 0.5, w * 0.5])
+        form_table = Table(form_data, colWidths=[w * 0.5, w * 0.5], splitInRow=1)
         form_table.setStyle(TableStyle([
             ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1346,7 +1350,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
             [Paragraph(r.get_metodo_pago_display() if r.metodo_pago else '', normal),
              Paragraph(f'{visita.valor_visita:,.0f}' if visita.valor_visita is not None else '', normal)],
         ]
-        sol_table = Table(sol_data, colWidths=[w * 0.5, w * 0.5])
+        sol_table = Table(sol_data, colWidths=[w * 0.5, w * 0.5], splitInRow=1)
         sol_table.setStyle(TableStyle([
             ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1411,7 +1415,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
                         picture.save(image_data, format='PNG')
                         original_width, original_height = picture.size
                 image_data.seek(0)
-                scale = min(img_w / original_width, img_h / original_height)
+                scale = min((img_w - 4) / original_width, img_h / original_height)
                 img = RLImage(image_data, width=original_width * scale,
                               height=original_height * scale)
                 row.append(img)

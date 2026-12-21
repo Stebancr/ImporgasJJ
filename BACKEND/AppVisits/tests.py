@@ -265,6 +265,29 @@ class VisitCompletionTests(APITestCase):
         self.assertEqual(self.visit.cliente.indicaciones_llegada, 'Portería, torre B')
         self.assertEqual(self.visit.cliente.direccion, 'Calle de prueba')
 
+    def test_pdf_wraps_long_activity_fields_and_splits_multi_page_text(self):
+        label = '2025 MANTENIMIENTO O REPARACION CALENTADOR DE ACUMULACION A GAS'
+        self.visit.tipo_tarea_etiqueta = label
+        self.visit.descripcion = 'INICIO DESCRIPCION ' + ('Texto técnico de prueba. ' * 700) + ' FIN DESCRIPCION'
+        self.visit.tecnico = self.admin
+        self.visit.save()
+        self.admin.usuario_rel.nombre_completo = 'W' * 100
+        self.admin.usuario_rel.save()
+        ReporteVisita.objects.create(
+            visita=self.visit, persona_atiende='Cliente', equipo='estufa',
+            ubicacion_equipo='cocina', motivo_servicio='Revisión', solucion_realizada='Ajuste',
+        )
+        visit = _persist_visit_pdf(self.visit.pk)
+        reader = PdfReader(BytesIO(visit.pdf_final.read()))
+        lines = [line for page in reader.pages for line in (page.extract_text() or '').splitlines()]
+        combined = ' '.join(lines)
+        self.assertGreater(len(reader.pages), 1)
+        self.assertIn(label, ' '.join(combined.split()))
+        self.assertNotIn(label, lines, 'El tipo de tarea debe ajustarse a su celda.')
+        self.assertIn('W' * 100, ''.join(combined.split()))
+        self.assertIn('INICIO DESCRIPCION', combined)
+        self.assertIn('FIN DESCRIPCION', combined)
+
     def test_historical_evidence_is_retained_when_pdf_is_generated(self):
         photo = SimpleUploadedFile(
             'historica.png', base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
