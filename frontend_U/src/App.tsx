@@ -46,6 +46,7 @@ const AdminUsersPage = lazy(() => import('./admin/pages/UsersPage'))
 const AdminProfilePage = lazy(() => import('./admin/pages/ProfilePage'))
 const AdminGestionPage = lazy(() => import('./admin/pages/GestionPage'))
 const AdminVisitsPage = lazy(() => import('./admin/pages/VisitsPage'))
+const MaintenancePage = lazy(() => import('./admin/pages/MaintenancePage'))
 
 // Material UI y React Query solo se descargan al entrar al módulo CRM; el
 // ecommerce conserva un bundle inicial más pequeño y sus rutas no cambian.
@@ -116,6 +117,7 @@ function AdminRoutes() {
         <Route path="chat/plantillas" element={<Suspense fallback={<CRMPageFallback />}><TemplatesPage /></Suspense>} />
         <Route path="chat/integraciones" element={<Suspense fallback={<CRMPageFallback />}><MetaIntegrationsPage /></Suspense>} />
         <Route path="visitas" element={<AdminVisitsPage />} />
+        <Route path="mantenimientos" element={<MaintenancePage />} />
         <Route path="gestion" element={<Navigate to="cotizaciones" replace />} />
         <Route path="gestion/cotizaciones" element={<AdminGestionPage />} />
         <Route path="gestion/facturas" element={<AdminGestionPage />} />

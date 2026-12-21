@@ -57,6 +57,14 @@ export interface VisitaDetalle extends VisitaItem {
   observaciones_iniciales: string
   reporte?: ReporteVisita
   evidencias: EvidenciaFoto[]
+  whatsapp_gateway_status?: string
+  whatsapp_delivery_status?: string | null
+  whatsapp_schedule_status?: { kind: string; status: string; error: string; sent_at: string | null; last_attempt: string | null } | null
+  whatsapp_authorized_phone?: string
+  whatsapp_authorized_at?: string | null
+  whatsapp_revoked_at?: string | null
+  whatsapp_last_attempt?: string | null
+  whatsapp_sent_at?: string | null
   whatsapp_notificacion_estado?: string
   whatsapp_notificacion_error?: string
   pdf_disponible?: boolean
@@ -100,6 +108,7 @@ export interface EvidenciaFoto {
 }
 
 export interface CreateVisitaData {
+  whatsapp_consent_source?: string
   cliente_nombre: string
   cliente_identificacion?: string
   cliente_telefono?: string
@@ -144,6 +153,8 @@ export interface CalendarioItem {
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 export const visitsService = {
+  openWhatsAppConversation: (id: number) => api.post<{session_id: number}>('/visits/' + id + '/whatsapp/', { action: 'open_conversation' }).then((r) => r.data),
+  whatsapp: (id: number, action: 'authorize' | 'revoke' | 'send' | 'resend', source?: string) => api.post<VisitaDetalle>('/visits/' + id + '/whatsapp/', { action, source, confirm: action === 'resend' }).then((r) => r.data),
   getTipos: () => api.get<TipoVisita[]>('/visits/tipos/').then((r) => r.data),
   createTipo: (data: Pick<TipoVisita, 'codigo' | 'nombre'>) =>
     api.post<TipoVisita>('/visits/tipos/', data).then((r) => r.data),
@@ -180,6 +191,7 @@ export const visitsService = {
     Object.entries(data).forEach(([key, value]) => {
       if (value !== null && value !== undefined) body.append(key, String(value))
     })
+    if (data.tecnico_id == null) body.append('tecnico_id', '')
     body.append('completar_ahora', String(completeNow))
     if (completeNow) body.append('reporte', JSON.stringify(report))
     photos.forEach((photo) => body.append('fotos', photo))

@@ -11,7 +11,7 @@ routes.use('/internal', requireInternalAuth, rateLimit({ windowMs: 60_000, limit
 routes.get('/internal/whatsapp/status/', (_req, res) => res.json({ ...connectionManager.state, qr_data_url: undefined }))
 routes.post('/internal/whatsapp/connect/', async (req, res) => {
   if (req.body?.connection_id !== env.WHATSAPP_CONNECTION_ID) return res.status(404).json({ detail: 'Conexión desconocida.' })
-  await connectionManager.connect(Boolean(req.body?.force_qr))
+  await connectionManager.connect(Boolean(req.body?.force_qr), true)
   return res.status(202).json({ status: connectionManager.state.status })
 })
 routes.post('/internal/whatsapp/logout/', async (req, res) => {
@@ -19,6 +19,13 @@ routes.post('/internal/whatsapp/logout/', async (req, res) => {
   await connectionManager.logout()
   return res.json({ status: 'logged_out' })
 })
+routes.post('/internal/whatsapp/check-number/', async (req, res) => {
+  const parsed = z.object({ connection_id: z.string(), phone: z.string().regex(/^573\d{9}$/) }).safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ status: 'invalid_number' })
+  if (parsed.data.connection_id !== env.WHATSAPP_CONNECTION_ID) return res.status(404).json({ status: 'disconnected' })
+  return res.json(await connectionManager.checkNumber(parsed.data.phone))
+})
+
 routes.post('/internal/whatsapp/send/', async (req, res) => {
   try {
     const payload = z.object({

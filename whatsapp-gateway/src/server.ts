@@ -3,7 +3,7 @@ import express from 'express'
 import { Server } from 'socket.io'
 import { env } from './config/env.js'
 import { routes } from './http/routes.js'
-import { secureSocketIo } from './realtime/socketio.js'
+import { secureSocketIo, verifyRealtimeToken } from './realtime/socketio.js'
 import { connectionManager } from './whatsapp/connection.js'
 
 const app = express()
@@ -16,7 +16,13 @@ secureSocketIo(io)
 io.on('connection', socket => {
   console.log(JSON.stringify({ event: 'gateway.realtime_connected', transport: socket.conn.transport.name }))
   socket.emit('gateway.state', connectionManager.state)
-  const listener = (state: unknown) => socket.emit('gateway.state', state)
+  const listener = (state: unknown) => {
+    if (!verifyRealtimeToken(socket.handshake.auth?.token)) {
+      socket.disconnect(true)
+      return
+    }
+    socket.emit('gateway.state', state)
+  }
   connectionManager.on('state', listener)
   socket.on('disconnect', reason => {
     connectionManager.off('state', listener)

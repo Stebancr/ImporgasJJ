@@ -178,6 +178,8 @@ def _persist_visit_pdf(visit_id, created_files=None):
             if VisitaTecnica.objects.filter(pk=visit.pk).exclude(estado=VisitaTecnica.ESTADO_FINALIZADA).exists():
                 visit.pdf_estado = 'generado'
                 visit.save(update_fields=['estado', 'pdf_estado', 'fecha_actualizacion'])
+            from .maintenance import record_completion
+            record_completion(visit_id)
             transaction.on_commit(lambda: _purge_temporary_images(visit_id), robust=True)
             return visit
         if visit.evidencias.filter(es_temporal=True, imagen='').exists():
@@ -186,7 +188,15 @@ def _persist_visit_pdf(visit_id, created_files=None):
         if not pdf.startswith(b'%PDF-') or not PdfReader(io.BytesIO(pdf)).pages:
             raise ValueError('El PDF generado no es válido.')
         digest = hashlib.sha256(pdf).hexdigest()
-        name = f'visitas_pdf/{visit.pk}/{digest[:16]}/{_pdf_filename(visit)}'
+        # The report and CRM attachment share the same storage path. Keep the
+        # downloadable filename independent of the database path length limit.
+        from crmChat.models import ChatAttachment
+        prefix = f'visitas_pdf/{visit.pk}/{digest[:16]}/'
+        path_limit = min(VisitaTecnica._meta.get_field('pdf_final').max_length,
+                         ChatAttachment._meta.get_field('file').max_length)
+        filename = _pdf_filename(visit)
+        stem = filename.removesuffix('.pdf')[:path_limit - len(prefix) - 4].rstrip('-')
+        name = f'{prefix}{stem}.pdf'
         storage = visit.pdf_final.storage
         saved_new = False
         if storage.exists(name):
@@ -221,6 +231,8 @@ def _persist_visit_pdf(visit_id, created_files=None):
             if saved_new:
                 storage.delete(name)
             raise
+        from .maintenance import record_completion
+        record_completion(visit_id)
         transaction.on_commit(lambda: _purge_temporary_images(visit_id), robust=True)
     return visit
 
@@ -252,9 +264,6 @@ def _purge_temporary_images(visit_id):
 
 def _save_pdf_and_notify(visita_id):
     """Finalizar tras el PDF; avisar sólo en chat reactivo verificado."""
-    from crmChat.models import ChatSession, ChatMessage, ChannelIntegration
-    from crmChat.apps.meta.services import dispatch_outbound_message
-
     visit = VisitaTecnica.objects.select_related('cliente', 'reporte', 'creado_por').get(pk=visita_id)
     if not hasattr(visit, 'reporte'):
         return
@@ -272,53 +281,8 @@ def _save_pdf_and_notify(visita_id):
 
     _enviar_correo_visita_completada(visit)
 
-    phone = _normalized_colombian_phone(visit.cliente.telefono)
-    if not phone:
-        reason = 'Número del cliente no verificable para WhatsApp Web.'
-    else:
-        sessions = ChatSession.objects.select_related('integration', 'contact').filter(
-            channel=ChannelIntegration.CHANNEL_WHATSAPP_WEB,
-            status__in=['bot', 'waiting', 'active'],
-            integration__active=True,
-            integration__connection_status='connected',
-            last_customer_message_at__gte=timezone.now() - timedelta(hours=24),
-        ).order_by('-last_customer_message_at')
-        session = next((item for item in sessions if
-            item.external_thread_id == f'{phone}@s.whatsapp.net' and
-            item.contact and _normalized_colombian_phone(item.contact.phone) == phone and
-            item.messages.filter(sender_type='user', direction='inbound', external_message_id__isnull=False).exists()
-        ), None)
-        reason = '' if session else 'Sin conversación reciente de WhatsApp Web con número verificado.'
-    public_base = settings.FRONTEND_PUBLIC_URL.rstrip('/')
-    if not reason and not _valid_public_https_base(public_base):
-        reason = 'La URL pública HTTPS no está configurada.'
-    if reason:
-        visit.whatsapp_notificacion_estado = 'manual'
-        visit.whatsapp_notificacion_error = reason
-        visit.save(update_fields=['whatsapp_notificacion_estado', 'whatsapp_notificacion_error'])
-        return
-
-    link = _public_pdf_url(visit)
-    text = f'La visita técnica #{visit.numero_tarea} ha finalizado. Descargue el informe: {link}'
-    message, created = ChatMessage.objects.get_or_create(
-        client_message_id=f'visit-pdf-{visit.pk}',
-        defaults={
-            'session': session, 'text': text, 'sender_type': 'agent',
-            'direction': 'outbound', 'status': 'queued',
-            'metadata': {'origin': 'visit_completion', 'visit_id': visit.pk},
-        },
-    )
-    if not created:
-        return
-    try:
-        dispatch_outbound_message(message)
-        visit.whatsapp_notificacion_estado = 'enviada'
-        visit.whatsapp_notificacion_error = ''
-    except Exception as exc:
-        logger.warning('No se pudo entregar PDF de visita %s mediante WhatsApp Web: %s', visit.pk, type(exc).__name__)
-        visit.whatsapp_notificacion_estado = 'error'
-        visit.whatsapp_notificacion_error = str(exc)[:300]
-    visit.save(update_fields=['whatsapp_notificacion_estado', 'whatsapp_notificacion_error'])
+    from .whatsapp_notifications import queue_notification
+    queue_notification(visit.pk)
 
 
 def _refresh_saved_pdf(visita_id):
@@ -503,6 +467,9 @@ class VisitaListCreateView(APIView):
                         visita.save(update_fields=['pdf_estado', 'pdf_error'])
                     else:
                         transaction.on_commit(lambda visit_id=visita.pk: _save_pdf_and_notify(visit_id), robust=True)
+                if not complete_now:
+                    from .maintenance import record_schedule
+                    record_schedule(visita.pk)
                 if visita.tecnico_id and not complete_now:
                     _schedule_visit_assignment_notification(visita.pk)
             return Response(VisitaDetailSerializer(visita).data, status=201)
@@ -560,6 +527,8 @@ class VisitaDetailView(APIView):
                     valor_anterior=previous_cost, valor_nuevo=visita.valor_visita, motivo=str(motivo).strip(),
                 )
                 ReporteVisita.objects.filter(visita=visita).update(valor_servicio=visita.valor_visita)
+            from .maintenance import record_schedule
+            record_schedule(visita.pk)
             if visita.tecnico_id and visita.tecnico_id != previous_technician_id:
                 _schedule_visit_assignment_notification(visita.pk)
             return Response(VisitaDetailSerializer(v).data)
@@ -575,6 +544,9 @@ class VisitaDetailView(APIView):
         v, err = self._get_visita(pk, request.user)
         if err:
             return err
+        if hasattr(v, 'installed_equipment') or (v.equipo_mantenimiento_id and v.estado == 'finalizada'):
+            return Response({'error': 'La visita pertenece al historial de mantenimiento del equipo.'}, status=409)
+        v.automations.filter(status__in=['pending', 'waiting', 'failed']).update(status='cancelled', error='Visita eliminada.')
         v.delete()
         return Response(status=204)
 
@@ -1216,10 +1188,10 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     )
 
     styles = getSampleStyleSheet()
-    bold = ParagraphStyle('bold', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=9)
-    normal = ParagraphStyle('normal', parent=styles['Normal'], fontName='Helvetica', fontSize=8)
+    bold = ParagraphStyle('bold', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=9, splitLongWords=1)
+    normal = ParagraphStyle('normal', parent=styles['Normal'], fontName='Helvetica', fontSize=8, splitLongWords=1)
     title_style = ParagraphStyle('title', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=11, alignment=TA_CENTER)
-    small = ParagraphStyle('small', parent=styles['Normal'], fontName='Helvetica', fontSize=7)
+    small = ParagraphStyle('small', parent=styles['Normal'], fontName='Helvetica', fontSize=7, splitLongWords=1)
     italic_small = ParagraphStyle('italic_small', parent=styles['Normal'], fontName='Helvetica-Oblique', fontSize=7, alignment=TA_JUSTIFY)
 
     r = visita.reporte
@@ -1236,7 +1208,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     )
 
     story = []
-    w = A4[0] - 3 * cm  # usable width
+    w = doc.width - 12  # SimpleDocTemplate frame has six points of padding on each side.
 
     # Copia versionada del PNG oficial; la generación no depende del frontend
     # en ejecución ni de descargas externas.
@@ -1246,7 +1218,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     with PILImage.open(logo_buffer) as logo_source:
         logo_ratio = logo_source.height / logo_source.width
     logo_buffer.seek(0)
-    logo_height = 2.75 * cm
+    logo_height = min(2.75 * cm, (3.5 * cm - 12) * logo_ratio)
     logo = RLImage(logo_buffer, width=logo_height / logo_ratio, height=logo_height)
 
     # ── Header ──
@@ -1298,7 +1270,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
         [Paragraph('<b>Teléfono</b>', small), Paragraph(escape(c.telefono or ''), normal)],
         [Paragraph('<b>Email</b>', small), Paragraph(escape(c.correo or ''), normal)],
     ]
-    ci_table = Table(ci_data, colWidths=[w * 0.3, w * 0.7])
+    ci_table = Table(ci_data, colWidths=[w * 0.3, w * 0.7], splitInRow=1)
     ci_table.setStyle(TableStyle([
         ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1316,14 +1288,16 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
     hora_str = str(visita.hora)[:5] if visita.hora else ''
 
     act_data = [
-        ['Para', tecnico_nombre, 'Tipo de tarea', visita.get_tipo_tarea_display()],
-        ['Fecha', fecha_str, 'Estado', visita.get_estado_display()],
-        ['Dirección', Paragraph(escape(c.direccion), normal), '', ''],
-        ['Descripción de la tarea', Paragraph(escape(visita.descripcion or ''), normal), '', ''],
-        ['Reporte de ejecución', Paragraph(escape(r.solucion_realizada if r else ''), normal), '', ''],
-        ['Creada por', Paragraph(escape(creator_name), normal), '', ''],
+        [Paragraph('Para', normal), Paragraph(escape(tecnico_nombre), normal),
+         Paragraph('Tipo de tarea', normal), Paragraph(escape(visita.get_tipo_tarea_display()), normal)],
+        [Paragraph('Fecha', normal), Paragraph(escape(fecha_str), normal),
+         Paragraph('Estado', normal), Paragraph(escape(visita.get_estado_display()), normal)],
+        [Paragraph('Dirección', normal), Paragraph(escape(c.direccion), normal), '', ''],
+        [Paragraph('Descripción de la tarea', normal), Paragraph(escape(visita.descripcion or ''), normal), '', ''],
+        [Paragraph('Reporte de ejecución', normal), Paragraph(escape(r.solucion_realizada if r else ''), normal), '', ''],
+        [Paragraph('Creada por', normal), Paragraph(escape(creator_name), normal), '', ''],
     ]
-    act_table = Table(act_data, colWidths=[w * 0.18, w * 0.32, w * 0.18, w * 0.32])
+    act_table = Table(act_data, colWidths=[w * 0.18, w * 0.32, w * 0.18, w * 0.32], splitInRow=1)
     act_table.setStyle(TableStyle([
         ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1334,7 +1308,9 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
         ('SPAN', (1, 4), (3, 4)),
         ('SPAN', (1, 5), (3, 5)),
         ('FONTSIZE', (0, 0), (-1, -1), 8),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('LEFTPADDING', (0, 0), (-1, -1), 4),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
         ('TOPPADDING', (0, 0), (-1, -1), 2),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
     ]))
@@ -1369,7 +1345,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
              Paragraph('<b>Motivo del servicio</b>', small)],
             [Paragraph(escape(ubicacion_val or ''), normal), Paragraph(escape(r.motivo_servicio or ''), normal)],
         ]
-        form_table = Table(form_data, colWidths=[w * 0.5, w * 0.5])
+        form_table = Table(form_data, colWidths=[w * 0.5, w * 0.5], splitInRow=1)
         form_table.setStyle(TableStyle([
             ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1394,7 +1370,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
             [Paragraph(r.get_metodo_pago_display() if r.metodo_pago else '', normal),
              Paragraph(f'{visita.valor_visita:,.0f}' if visita.valor_visita is not None else '', normal)],
         ]
-        sol_table = Table(sol_data, colWidths=[w * 0.5, w * 0.5])
+        sol_table = Table(sol_data, colWidths=[w * 0.5, w * 0.5], splitInRow=1)
         sol_table.setStyle(TableStyle([
             ('BOX', (0, 0), (-1, -1), 0.5, colors.black),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -1459,7 +1435,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
                         picture.save(image_data, format='PNG')
                         original_width, original_height = picture.size
                 image_data.seek(0)
-                scale = min(img_w / original_width, img_h / original_height)
+                scale = min((img_w - 4) / original_width, img_h / original_height)
                 img = RLImage(image_data, width=original_width * scale,
                               height=original_height * scale)
                 row.append(img)
@@ -1527,3 +1503,61 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
             story.append(Paragraph('Visita finalizada sin firma del cliente', bold))
     doc.build(story)
     return buffer.getvalue()
+
+class VisitWhatsAppView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        from .whatsapp_notifications import queue_notification
+        action = request.data.get('action')
+        with transaction.atomic():
+            visit = get_object_or_404(VisitaTecnica.objects.select_for_update(), pk=pk)
+            if not request.user.is_active:
+                return Response({'error': 'Sin permiso.'}, status=403)
+            if action == 'open_conversation':
+                from crmChat.views import _is_agent
+                from .whatsapp_conversations import open_visit_conversation
+                if not _is_agent(request.user):
+                    return Response({'error': 'Sin permiso CRM.'}, status=403)
+                session = open_visit_conversation(visit, request.user)
+                return Response({'session_id': session.pk, 'status': session.status})
+            if action == 'authorize':
+                phone = _normalized_colombian_phone(visit.cliente.telefono)
+                source = request.data.get('source')
+                if not phone or not isinstance(source, str) or not source.strip() or len(source) > 200:
+                    return Response({'error': 'Número y evidencia de autorización requeridos.'}, status=400)
+                visit.whatsapp_authorized_phone = phone
+                visit.whatsapp_authorized_at = timezone.now()
+                visit.whatsapp_revoked_at = None
+                visit.whatsapp_consent_source = source.strip()
+                visit.save(update_fields=['whatsapp_authorized_phone', 'whatsapp_authorized_at',
+                    'whatsapp_revoked_at', 'whatsapp_consent_source'])
+                from .maintenance import record_schedule, enqueue
+                event = record_schedule(visit.pk)
+                if event and event.status == 'waiting':
+                    event.next_attempt = None
+                    event.save(update_fields=['next_attempt'])
+                    transaction.on_commit(lambda: enqueue(event.pk), robust=True)
+            elif action == 'revoke':
+                visit.whatsapp_revoked_at = timezone.now()
+                visit.save(update_fields=['whatsapp_revoked_at'])
+            elif action == 'resend':
+                import uuid
+                if (visit.whatsapp_notificacion_estado != 'enviada' or not visit.whatsapp_sent_at
+                        or request.data.get('confirm') is not True):
+                    return Response({'error': 'Confirma el reenvío de una notificación aceptada.'}, status=409)
+                visit.whatsapp_operation_id = uuid.uuid4()
+                visit.whatsapp_attempts = 0
+                visit.whatsapp_last_attempt = None
+                visit.whatsapp_notificacion_estado = 'manual'
+                visit.save(update_fields=['whatsapp_operation_id', 'whatsapp_attempts', 'whatsapp_last_attempt', 'whatsapp_notificacion_estado'])
+                queue_notification(pk)
+            elif action == 'send':
+                if visit.estado != VisitaTecnica.ESTADO_FINALIZADA or not visit.pdf_final:
+                    return Response({'error': 'La visita requiere un PDF definitivo.'}, status=409)
+                queue_notification(pk)
+            else:
+                return Response({'error': 'Acción inválida.'}, status=400)
+        visit.refresh_from_db()
+        return Response(VisitaDetailSerializer(visit).data)

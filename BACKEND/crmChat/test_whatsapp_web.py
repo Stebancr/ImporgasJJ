@@ -152,6 +152,44 @@ class WhatsAppWebInternalAPITests(APITestCase):
         self.assertEqual(original.status, 'sent')
         self.assertEqual(original.external_message_id, 'ww:primary:crm-external-1')
 
+    def test_visit_document_echo_preserves_origin_and_original_attachment(self):
+        from django.core.files.base import ContentFile
+        from reportlab.pdfgen import canvas
+
+        content = BytesIO()
+        report = canvas.Canvas(content)
+        report.drawString(72, 720, 'Informe de prueba')
+        report.save()
+        pdf = content.getvalue()
+        digest = hashlib.sha256(pdf).hexdigest()
+        with tempfile.TemporaryDirectory() as root, self.settings(MEDIA_ROOT=root):
+            self.connect()
+            integration = ChannelIntegration.objects.get(channel='whatsapp_web')
+            session = ChatSession.objects.create(integration=integration, channel='whatsapp_web',
+                external_thread_id='573001112233@s.whatsapp.net', status='active')
+            message = ChatMessage.objects.create(session=session, text='Informe', sender_type='agent',
+                direction='outbound', status='sent', message_type='document',
+                client_message_id=str(uuid.uuid4()), metadata={'origin': 'visit_completion', 'visit_id': 1000})
+            original = ChatAttachment.objects.create(message=message, original_name='Informe.pdf',
+                mime_type='application/pdf', size=len(pdf), metadata={'protected': True, 'sha256': digest})
+            original.file.save('Informe.pdf', ContentFile(pdf))
+            original_path = original.file.name
+            media = self.signed_post('/internal/whatsapp/media/', {
+                'connection_id': 'primary', 'mime_type': 'application/pdf', 'file_name': 'Informe.pdf',
+                'media_key': 'b' * 64, 'data_base64': base64.b64encode(pdf).decode(),
+            })
+            self.assertEqual(media.status_code, 201)
+            response, payload = self.incoming(origin='crm', message_id='visit-document-echo',
+                type='document', client_message_id=message.client_message_id, media={'media_id': media.data['media_id']})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.signed_post('/internal/whatsapp/webhook/', payload).status_code, 200)
+            message.refresh_from_db()
+            self.assertEqual(message.metadata['origin'], 'visit_completion')
+            self.assertEqual(message.metadata['visit_id'], 1000)
+            self.assertEqual(ChatMessage.objects.count(), 1)
+            self.assertEqual(message.attachments.count(), 1)
+            self.assertEqual(message.attachments.get().file.name, original_path)
+
     def test_new_live_message_reopens_latest_session_and_preserves_history(self):
         self.connect()
         first, payload = self.incoming(message_id='first-id')
@@ -363,3 +401,19 @@ class WhatsAppWebAdminAndOutboundTests(APITestCase):
         self.assertNotEqual(first_client_id, second_client_id)
         message.refresh_from_db()
         self.assertEqual(message.client_message_id, second_client_id)
+
+    @patch('crmChat.apps.whatsapp_web.services.gateway_request')
+    def test_visit_automation_never_rotates_uuid_on_external_collision(self, gateway):
+        from crmChat.apps.meta.services import MetaAPIError
+        integration = ChannelIntegration.objects.create(name='Gateway', channel='whatsapp_web', active=True, external_account_id='primary')
+        session = ChatSession.objects.create(integration=integration, channel='whatsapp_web', external_thread_id='573001112233@s.whatsapp.net')
+        ChatMessage.objects.create(session=session, text='Histórico', sender_type='agent', direction='outbound', external_message_id='ww:primary:previous-id')
+        operation = str(uuid.uuid4())
+        message = ChatMessage.objects.create(session=session, text='Recordatorio', sender_type='agent', direction='outbound',
+            client_message_id=operation, metadata={'origin': 'visit_automation'})
+        gateway.return_value = {'external_message_id': 'previous-id', 'status': 'sent'}
+        with self.assertRaises(MetaAPIError):
+            send_message(message, {})
+        gateway.assert_called_once()
+        message.refresh_from_db()
+        self.assertEqual(message.client_message_id, operation)
