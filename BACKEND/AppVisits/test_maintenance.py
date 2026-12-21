@@ -178,6 +178,18 @@ class AnnualMaintenanceTests(TestCase):
         self.assertEqual(dispatcher.call_count, 1)
         self.assertEqual(ChatMessage.objects.filter(client_message_id=str(event.operation_id)).count(), 1)
 
+    def test_rollback_safe_defaults_exist_in_postgresql(self):
+        from django.db import connection
+        if connection.vendor != 'postgresql':
+            self.skipTest('PostgreSQL schema assertion')
+        with connection.cursor() as cursor:
+            cursor.execute("""SELECT column_name, column_default FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'visita_tecnica'
+                AND column_name IN ('whatsapp_authorized_phone', 'whatsapp_consent_source', 'whatsapp_attempts')""")
+            defaults = dict(cursor.fetchall())
+        self.assertEqual(len(defaults), 3)
+        self.assertTrue(all(value is not None for value in defaults.values()))
+
     def test_multiple_equipment_retirement_and_leap_year(self):
         self.assertEqual(anniversary(date(2024, 2, 29)), date(2025, 2, 28))
         self.complete(self.visit)
