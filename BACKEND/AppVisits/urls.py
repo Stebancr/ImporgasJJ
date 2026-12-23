@@ -3,8 +3,10 @@ from . import views
 from .offline import SincronizarVisitaView
 from .contact_views import ContactDetailView, ContactHistoryView, ContactSearchView, ContactListView, ContactAddressView
 from .state_views import VisitStateView, ArchivedReportView
+from .report_api import VisitReportView
 
 urlpatterns = [
+    path('integracion/', VisitReportView.as_view(), name='visitas-integracion'),
     path('clientes/', ContactListView.as_view(), name='visitas-clientes'),
     path('clientes/<int:pk>/direcciones/', ContactAddressView.as_view(), name='visitas-cliente-direcciones'),
     path('clientes/<int:pk>/direcciones/<int:address_id>/', ContactAddressView.as_view(), name='visitas-cliente-direccion'),

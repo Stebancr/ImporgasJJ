@@ -375,6 +375,7 @@ CHATBOT_PRODUCT_RECOMMENDATIONS_ENABLED = config('CHATBOT_PRODUCT_RECOMMENDATION
 # links sent through external channels continue to work outside the browser.
 FRONTEND_PUBLIC_URL = config('FRONTEND_PUBLIC_URL', default='http://localhost').rstrip('/')
 PUBLIC_API_URL = config('PUBLIC_API_URL', default=f'{FRONTEND_PUBLIC_URL}/api').rstrip('/')
+VISIT_REPORT_API_TOKEN_SHA256 = config('VISIT_REPORT_API_TOKEN_SHA256', default='')
 PRODUCT_URL_TEMPLATE = config(
     'PRODUCT_URL_TEMPLATE',
     default=f'{FRONTEND_PUBLIC_URL}/producto/{{id}}',
