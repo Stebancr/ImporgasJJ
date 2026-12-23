@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { visitsService } from '@/admin/services/admin_visits'
 import VisitContactPicker from '@/admin/components/visits/VisitContactPicker'
+import VisitClientsPanel from '@/admin/components/visits/VisitClientsPanel'
 import type {
   VisitaItem, VisitaDetalle, CreateVisitaData, Tecnico, CalendarioData, TipoVisita, ClienteVisita,
 } from '@/admin/services/admin_visits'
@@ -30,6 +31,8 @@ import { es } from 'date-fns/locale'
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const ESTADO_CONFIG: Record<string, { label: string; color: string }> = {
+  agendada: { label: 'Agendada', color: 'bg-blue-100 text-blue-800' },
+  reabierta: { label: 'Reabierta', color: 'bg-orange-100 text-orange-800' },
   pendiente:   { label: 'Pendiente',  color: 'bg-yellow-100 text-yellow-800' },
   en_proceso:  { label: 'En Proceso', color: 'bg-blue-100 text-blue-800' },
   finalizada:  { label: 'Finalizada', color: 'bg-green-100 text-green-800' },
@@ -86,7 +89,7 @@ const validateVisitForm = (data: CreateVisitaData, editing: boolean): VisitFormE
   if (!data.tecnico_id) errors.tecnico_id = 'Debe seleccionar un técnico.'
   if (data.valor_visita != null && !Number.isFinite(data.valor_visita)) errors.valor_visita = 'Valor inválido.'
   else if (data.valor_visita != null && data.valor_visita < 0) errors.valor_visita = 'El valor de la visita no puede ser negativo.'
-  if (data.fecha && data.fecha < format(new Date(), 'yyyy-MM-dd')) {
+  if (!editing && data.fecha && data.fecha < format(new Date(), 'yyyy-MM-dd')) {
     errors.fecha = 'La fecha de la visita no puede ser anterior al día actual.'
   }
   return errors
@@ -141,6 +144,12 @@ export default function VisitsPage() {
   const [searchField, setSearchField] = useState<'all' | 'document' | 'phone'>('all')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const requestSequence = useRef(0)
+  const [clientsOpen, setClientsOpen] = useState(false)
+  const [nextState, setNextState] = useState('')
+  const [stateReason, setStateReason] = useState('')
+  const [stateSaving, setStateSaving] = useState(false)
+  const [stateError, setStateError] = useState('')
+  const [contactAddresses, setContactAddresses] = useState<NonNullable<ClienteVisita['direcciones']>>([])
   const [estadoFilter, setEstadoFilter] = useState('all')
   const [tecnicoFilter, setTecnicoFilter] = useState('all')
 
@@ -250,11 +259,14 @@ export default function VisitsPage() {
   }
 
   const selectContact = (client: ClienteVisita) => {
+    setContactAddresses(client.direcciones ?? [])
     setContactConflicts([])
     setFormErrors({})
     setForm(previous => ({
       ...previous,
       cliente_registrado_id: client.id,
+      cliente_direccion_id: undefined,
+      cliente_ciudad: client.ciudad || '', cliente_barrio: client.barrio || '', cliente_observaciones: client.observaciones || '',
       registrar_cliente: false,
       cliente_nombre: client.nombre,
       cliente_identificacion: client.identificacion,
@@ -267,6 +279,7 @@ export default function VisitsPage() {
 
   // ── Detail ──
   const openDetail = async (id: number) => {
+    setNextState(''); setStateReason(''); setStateError('')
     setDetailLoading(true)
     setDetailOpen(true)
     try {
@@ -407,6 +420,7 @@ export default function VisitsPage() {
           <p className="text-muted-foreground text-sm">Agenda y gestiona las visitas de los técnicos</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => setClientsOpen(true)}>Clientes</Button>
           <Button variant="outline" onClick={() => setTypesOpen(true)}>Tipos de visita</Button>
           <Button variant="outline" onClick={() => setExportOpen(true)}>Generar Excel</Button>
           <Button onClick={() => { setForm(blankForm()); setFormErrors({}); setCreationFlow(null); setPhotos([]); setSignature(null); setReport({ persona_atiende: '', equipo: 'estufa', equipo_otro: '', ubicacion_equipo: 'cocina', ubicacion_otro: '', motivo_servicio: '', solucion_realizada: '', observaciones: '', recomendaciones: '', metodo_pago: '' }); setPhotosInputKey((key) => key + 1); setCreateOpen(true) }}>
@@ -463,6 +477,8 @@ export default function VisitsPage() {
               <SelectContent>
                 <SelectItem value="all">Todos los estados</SelectItem>
                 <SelectItem value="pendiente">Pendiente</SelectItem>
+                <SelectItem value="agendada">Agendada</SelectItem>
+                <SelectItem value="reabierta">Reabierta</SelectItem>
                 <SelectItem value="en_proceso">En Proceso</SelectItem>
                 <SelectItem value="finalizada">Finalizada</SelectItem>
                 <SelectItem value="cancelada">Cancelada</SelectItem>
@@ -717,6 +733,11 @@ export default function VisitsPage() {
       )}
 
       {/* ── CREATE / EDIT FORM MODAL ──────────────────────────────────────── */}
+      <Dialog open={clientsOpen} onOpenChange={setClientsOpen}>
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto"><DialogHeader><DialogTitle>Clientes de visitas técnicas</DialogTitle></DialogHeader>
+          <VisitClientsPanel onSchedule={client => { setClientsOpen(false); setForm(blankForm()); setCreationFlow(null); setPhotos([]); setSignature(null); setReport({ persona_atiende: '', equipo: 'estufa', equipo_otro: '', ubicacion_equipo: 'cocina', ubicacion_otro: '', motivo_servicio: '', solucion_realizada: '', observaciones: '', recomendaciones: '', metodo_pago: '' }); setPhotosInputKey(key => key + 1); selectContact(client); setCreateOpen(true) }} />
+        </DialogContent>
+      </Dialog>
       <Dialog open={createOpen || editOpen} onOpenChange={(o) => { if (!o) { setCreateOpen(false); setEditOpen(false); setFormErrors({}); setContactConflicts([]) } }}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
@@ -738,7 +759,7 @@ export default function VisitsPage() {
                     setContactConflicts([])
                     setFormErrors({})
                     setForm(previous => ({
-                      ...previous, registrar_cliente: true, cliente_registrado_id: undefined,
+                      ...previous, registrar_cliente: true, cliente_registrado_id: undefined, cliente_direccion_id: undefined,
                       ...(previous.cliente_registrado_id ? {
                         cliente_nombre: '', cliente_identificacion: '', cliente_telefono: '',
                         cliente_correo: '', cliente_direccion: '', cliente_indicaciones_llegada: '',
@@ -782,8 +803,13 @@ export default function VisitsPage() {
                 </div>
                 <div className="col-span-2">
                   <Label>Dirección *</Label>
-                  <Textarea rows={2} value={form.cliente_direccion} onChange={(e) => setField('cliente_direccion', e.target.value)} />
+                  {form.cliente_registrado_id && contactAddresses.length > 0 && <select aria-label="Dirección registrada" className="w-full border rounded p-2" value={form.cliente_direccion_id ?? ''} onChange={e => {
+                    const address = contactAddresses.find(a => a.id === Number(e.target.value)); setForm(previous => ({ ...previous, cliente_direccion_id: address?.id, ...(address ? { cliente_direccion: address.direccion, cliente_ciudad: address.ciudad, cliente_barrio: address.barrio, cliente_indicaciones_llegada: address.indicaciones_llegada } : {}) }))
+                  }}><option value="">Dirección manual</option>{contactAddresses.map(a => <option key={a.id} value={a.id}>{a.direccion} · {a.ciudad}</option>)}</select>}
+                  <Textarea rows={2} readOnly={Boolean(form.cliente_direccion_id)} value={form.cliente_direccion} onChange={(e) => setField('cliente_direccion', e.target.value)} />
                   {fieldError('cliente_direccion')}
+                  <div className="grid grid-cols-2 gap-2"><label className="text-sm">Ciudad<Input value={form.cliente_ciudad || ''} readOnly={Boolean(form.cliente_direccion_id)} onChange={e => setField('cliente_ciudad', e.target.value)} /></label><label className="text-sm">Barrio<Input value={form.cliente_barrio || ''} readOnly={Boolean(form.cliente_direccion_id)} onChange={e => setField('cliente_barrio', e.target.value)} /></label></div>
+                  {form.registrar_cliente && <label className="text-sm">Observaciones del cliente<Textarea value={form.cliente_observaciones || ''} onChange={e => setField('cliente_observaciones', e.target.value)} /></label>}
                 </div>
               </>
             )}
@@ -916,7 +942,7 @@ export default function VisitsPage() {
             <div><Label>Hasta</Label><Input type="date" value={exportTo} onChange={(e) => setExportTo(e.target.value)} /></div>
             <div><Label>Técnico</Label><Select value={exportTechnician} onValueChange={setExportTechnician}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos</SelectItem>{tecnicos.map((item) => <SelectItem key={item.id} value={String(item.id)}>{item.nombre_completo}</SelectItem>)}</SelectContent></Select></div>
             <div><Label>Tipo de servicio</Label><Select value={exportType} onValueChange={setExportType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos</SelectItem>{tipos.map((item) => <SelectItem key={item.id} value={item.codigo}>{item.nombre}</SelectItem>)}</SelectContent></Select></div>
-            <div><Label>Estado</Label><Select value={exportStatus} onValueChange={setExportStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos</SelectItem><SelectItem value="pendiente">Pendiente</SelectItem><SelectItem value="en_proceso">En proceso</SelectItem><SelectItem value="finalizada">Finalizada</SelectItem><SelectItem value="cancelada">Cancelada</SelectItem></SelectContent></Select></div>
+            <div><Label>Estado</Label><Select value={exportStatus} onValueChange={setExportStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos</SelectItem><SelectItem value="pendiente">Pendiente</SelectItem><SelectItem value="agendada">Agendada</SelectItem><SelectItem value="reabierta">Reabierta</SelectItem><SelectItem value="en_proceso">En proceso</SelectItem><SelectItem value="finalizada">Finalizada</SelectItem><SelectItem value="cancelada">Cancelada</SelectItem></SelectContent></Select></div>
           </div>
           {exportError && <p className="text-sm text-destructive">{exportError}</p>}
           <DialogFooter><Button onClick={async () => {
@@ -958,6 +984,19 @@ export default function VisitsPage() {
                 </span>
               </div>
 
+              <div className="space-y-2 rounded border p-3">
+                <Label>Estado de la visita</Label>
+                <select aria-label="Nuevo estado" className="w-full rounded border p-2 bg-background" value={nextState} onChange={e => setNextState(e.target.value)}>
+                  <option value="">Selecciona una acción</option>
+                  {({ pendiente: ['agendada','en_proceso','cancelada'], agendada: ['pendiente','en_proceso','cancelada'], en_proceso: ['agendada','cancelada'], finalizada: ['reabierta'], reabierta: ['en_proceso','cancelada'], cancelada: ['pendiente'] }[selectedVisit.estado] || []).map(status => <option key={status} value={status}>{status === 'reabierta' ? 'Reabrir visita' : ESTADO_CONFIG[status as VisitaItem['estado']]?.label}</option>)}
+                </select>
+                <Textarea placeholder="Motivo del cambio" value={stateReason} onChange={e => setStateReason(e.target.value)} />
+                <Button disabled={!nextState || stateSaving || (['reabierta','cancelada'].includes(nextState) && !stateReason.trim())} onClick={async () => {
+                  setStateSaving(true); setStateError(''); try { setSelectedVisit(await visitsService.changeState(selectedVisit.id, nextState, stateReason)); setNextState(''); setStateReason(''); loadVisits() } catch { setStateError('No fue posible cambiar el estado. Revisa la transición.') } finally { setStateSaving(false) }
+                }}>{nextState === 'reabierta' ? 'Reabrir visita' : 'Cambiar estado'}</Button>
+                {stateError && <p role="alert" className="text-sm text-destructive">{stateError}</p>}
+                {selectedVisit.cambios_estado?.map(change => <div key={change.id} className="text-sm border-t pt-1">{ESTADO_CONFIG[change.anterior as VisitaItem['estado']]?.label} → {ESTADO_CONFIG[change.nuevo as VisitaItem['estado']]?.label} · {new Date(change.cambiado_en).toLocaleString('es-CO')} · {change.usuario_nombre || (change.usuario ? 'Usuario ' + change.usuario : 'No registrado')} {change.motivo && <p>{change.motivo}</p>}{change.informe_disponible && <Button variant="outline" size="sm" onClick={() => visitsService.downloadRevision(selectedVisit.id, change.id).catch(() => setStateError('No fue posible descargar el informe.'))}>Informe anterior</Button>}</div>)}
+              </div>
               {/* Client */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Card><CardContent className="pt-3 pb-3 space-y-1">
