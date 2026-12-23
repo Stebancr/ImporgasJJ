@@ -30,7 +30,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework import serializers
 
-from .models import VisitaTecnica, ReporteVisita, EvidenciaFotografica, ClienteVisita, TipoVisita, CambioCostoVisita
+from .models import VisitaTecnica, ReporteVisita, EvidenciaFotografica, ClienteVisita, TipoVisita, CambioCostoVisita, CambioEstadoVisita
 from .serializers import (
     VisitaListSerializer, VisitaDetailSerializer,
     VisitaCreateSerializer, VisitaUpdateSerializer,
@@ -158,13 +158,14 @@ def _pdf_source_hash(visit):
     return hashlib.sha256(json.dumps(payload, default=str, sort_keys=True).encode()).hexdigest()
 
 
-def _persist_visit_pdf(visit_id, created_files=None):
+def _persist_visit_pdf(visit_id, created_files=None, actor=None):
     """Confirma la finalización sólo después de guardar y validar el PDF."""
     from pypdf import PdfReader
     with transaction.atomic():
         visit = VisitaTecnica.objects.select_for_update().get(pk=visit_id)
         if not hasattr(visit, 'reporte'):
             raise ValueError('La visita no tiene reporte.')
+        previous_state = visit.estado
         visit.estado = VisitaTecnica.ESTADO_FINALIZADA
         source_hash = _pdf_source_hash(visit)
         if (visit.pdf_source_hash == source_hash and visit.pdf_final
@@ -178,9 +179,10 @@ def _persist_visit_pdf(visit_id, created_files=None):
             if VisitaTecnica.objects.filter(pk=visit.pk).exclude(estado=VisitaTecnica.ESTADO_FINALIZADA).exists():
                 visit.pdf_estado = 'generado'
                 visit.save(update_fields=['estado', 'pdf_estado', 'fecha_actualizacion'])
+                CambioEstadoVisita.objects.create(visita=visit, usuario=actor, anterior=previous_state, nuevo=visit.estado)
             transaction.on_commit(lambda: _purge_temporary_images(visit_id), robust=True)
             return visit
-        if visit.evidencias.filter(es_temporal=True, imagen='').exists():
+        if visit.evidencias.filter(es_temporal=True, imagen='').exists() and not visit.cambios_estado.filter(nuevo='reabierta').exists():
             raise ValueError('No se puede regenerar un informe cuyas imágenes temporales ya se eliminaron.')
         pdf = _generar_pdf(visit)
         if not pdf.startswith(b'%PDF-') or not PdfReader(io.BytesIO(pdf)).pages:
@@ -221,12 +223,16 @@ def _persist_visit_pdf(visit_id, created_files=None):
             if saved_new:
                 storage.delete(name)
             raise
+        if previous_state != visit.estado:
+            CambioEstadoVisita.objects.create(visita=visit, usuario=actor, anterior=previous_state, nuevo=visit.estado)
         transaction.on_commit(lambda: _purge_temporary_images(visit_id), robust=True)
     return visit
 
 
 def _purge_temporary_images(visit_id):
     """Desvincula sólo archivos nuevos tras confirmar el PDF; nunca toca fotos históricas."""
+    if CambioEstadoVisita.objects.filter(visita_id=visit_id, nuevo='reabierta').exists():
+        return  # Preserve evidence from correction cycles.
     evidence_ids = list(EvidenciaFotografica.objects.filter(
         visita_id=visit_id, es_temporal=True, eliminada_en__isnull=True,
     ).exclude(imagen='').values_list('pk', flat=True))
@@ -495,7 +501,7 @@ class VisitaListCreateView(APIView):
                     visita.pdf_estado = 'procesando'
                     visita.save(update_fields=['pdf_estado'])
                     try:
-                        visita = _persist_visit_pdf(visita.pk)
+                        visita = _persist_visit_pdf(visita.pk, actor=request.user)
                     except Exception:
                         logger.exception('No fue posible completar PDF de visita %s', visita.pk)
                         visita.pdf_estado = 'fallido'
@@ -575,6 +581,8 @@ class VisitaDetailView(APIView):
         v, err = self._get_visita(pk, request.user)
         if err:
             return err
+        if v.cambios_estado.exists():
+            return Response({'detail': 'La visita tiene historial y debe conservarse. Puedes cancelarla.'}, status=409)
         v.delete()
         return Response(status=204)
 
@@ -623,7 +631,7 @@ class IndicacionesVisitaView(APIView):
         visit = _filter_visitas_by_user(VisitaTecnica.objects.select_related('cliente'), request.user).filter(pk=pk).first()
         if not visit:
             return Response({'detail': 'Visita no encontrada o no asignada.'}, status=404)
-        if visit.estado not in (VisitaTecnica.ESTADO_PENDIENTE, VisitaTecnica.ESTADO_EN_PROCESO):
+        if visit.estado not in ('pendiente', 'agendada', 'en_proceso', 'reabierta'):
             return Response({'detail': 'La visita ya no admite cambios.'}, status=409)
         visit.cliente.indicaciones_llegada = value.strip()
         visit.cliente.save(update_fields=['indicaciones_llegada'])
@@ -662,7 +670,7 @@ class ExportarVisitasView(APIView):
         if tipo and tipo != 'all':
             qs = qs.filter(tipo_tarea=tipo)
         state = request.query_params.get('estado', 'all')
-        if state not in ('all', 'pendiente', 'en_proceso', 'finalizada', 'cancelada'):
+        if state not in ('all', 'pendiente', 'agendada', 'reabierta', 'en_proceso', 'finalizada', 'cancelada'):
             return Response({'estado': 'Estado inválido.'}, status=400)
         if state != 'all':
             qs = qs.filter(estado=state)
@@ -811,11 +819,13 @@ class IniciarVisitaView(APIView):
         except VisitaTecnica.DoesNotExist:
             return Response({'error': 'Visita no encontrada.'}, status=404)
 
-        if v.estado != VisitaTecnica.ESTADO_PENDIENTE:
+        if v.estado not in ('pendiente', 'agendada', 'reabierta'):
             return Response({'error': f'Solo se puede iniciar una visita pendiente (estado actual: {v.get_estado_display()}).'}, status=400)
 
+        previous_state = v.estado
         v.estado = VisitaTecnica.ESTADO_EN_PROCESO
         v.save(update_fields=['estado', 'fecha_actualizacion'])
+        CambioEstadoVisita.objects.create(visita=v, usuario=request.user, anterior=previous_state, nuevo=v.estado)
 
         # Auto-record start of displacement
         reporte, _ = ReporteVisita.objects.get_or_create(
@@ -851,7 +861,7 @@ class FinalizarVisitaView(APIView):
         except VisitaTecnica.DoesNotExist:
             return Response({'error': 'Visita no encontrada.'}, status=404)
 
-        if v.estado not in (VisitaTecnica.ESTADO_PENDIENTE, VisitaTecnica.ESTADO_EN_PROCESO):
+        if v.estado not in ('pendiente', 'agendada', 'en_proceso', 'reabierta'):
             return Response({'error': 'La visita ya fue finalizada o cancelada.'}, status=400)
 
         reporte_data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
@@ -928,7 +938,7 @@ class FinalizarVisitaView(APIView):
         v.pdf_estado = 'procesando'
         v.save(update_fields=['pdf_estado'])
         try:
-            v = _persist_visit_pdf(v.pk)
+            v = _persist_visit_pdf(v.pk, actor=request.user)
         except Exception:
             logger.exception('No fue posible completar PDF de visita %s', v.pk)
             v.pdf_estado = 'fallido'
@@ -967,7 +977,7 @@ class FotosView(APIView):
         if not fotos:
             return Response({'error': 'No se enviaron imágenes.'}, status=400)
 
-        current_count = v.evidencias.count()
+        current_count = v.evidencias.filter(archivada_en__isnull=True).count()
         if current_count + len(fotos) > 20:
             return Response({'error': f'Máximo 20 fotografías por visita (ya tiene {current_count}).'}, status=400)
 
@@ -999,7 +1009,11 @@ class FotosView(APIView):
         if v.estado in (VisitaTecnica.ESTADO_FINALIZADA, VisitaTecnica.ESTADO_CANCELADA):
             return Response({'detail': 'Las evidencias de una visita cerrada no se pueden modificar.'}, status=409)
 
-        e.delete()
+        if v.cambios_estado.filter(nuevo='reabierta').exists():
+            e.archivada_en = timezone.now()
+            e.save(update_fields=['archivada_en'])
+        else:
+            e.delete()
         return Response(status=204)
 
 
@@ -1175,16 +1189,17 @@ class RevocarEnlacesView(APIView):
 
 
 class ReintentarPdfView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
 
+    @serialize_visit_mutation
     def post(self, request, pk):
         if getattr(request.user, 'tipo_usuario', 0) < 2:
             return Response({'detail': 'Solo administradores pueden reintentar el PDF.'}, status=403)
-        visit = VisitaTecnica.objects.filter(pk=pk, pdf_estado__in=('error', 'fallido')).first()
+        visit = VisitaTecnica.objects.filter(pk=pk, pdf_estado__in=('error', 'fallido')).exclude(estado='cancelada').first()
         if not visit or not hasattr(visit, 'reporte'):
             return Response({'detail': 'No hay una generación fallida para reintentar.'}, status=404)
         try:
-            visit = _persist_visit_pdf(pk)
+            visit = _persist_visit_pdf(pk, actor=request.user)
         except Exception:
             logger.exception('No fue posible regenerar PDF de visita %s', pk)
             VisitaTecnica.objects.filter(pk=pk).update(pdf_estado='fallido', pdf_error='No se pudo generar o guardar el PDF.')
@@ -1432,7 +1447,7 @@ def _generar_pdf(visita: VisitaTecnica) -> bytes:
         story.append(Spacer(1, 0.3 * cm))
 
         # ── Photos ──
-        evidencias = list(visita.evidencias.exclude(imagen='')[:20])
+        evidencias = list(visita.evidencias.filter(archivada_en__isnull=True).exclude(imagen='')[:20])
         if evidencias:
             foto_header = Table([[Paragraph('<b>Fotos</b>', bold)]], colWidths=[w])
             foto_header.setStyle(TableStyle([

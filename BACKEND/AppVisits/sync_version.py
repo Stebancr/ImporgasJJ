@@ -9,7 +9,7 @@ def visit_sync_version(visit):
         'visit': {key: getattr(visit, key) for key in ('id', 'tecnico_id', 'tipo_tarea', 'fecha', 'hora', 'descripcion', 'observaciones_iniciales', 'valor_visita', 'estado', 'fecha_actualizacion')},
         'client': {key: getattr(visit.cliente, key) for key in ('id', 'nombre', 'identificacion', 'telefono', 'correo', 'direccion', 'indicaciones_llegada')},
         'report': report.actualizado_en if report else None,
-        'photos': list(visit.evidencias.values_list('id', flat=True)),
+        'photos': list(visit.evidencias.values_list('id', 'archivada_en')),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 

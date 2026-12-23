@@ -11,6 +11,10 @@ class ClienteVisita(models.Model):
     direccion = models.TextField()
     indicaciones_llegada = models.TextField(blank=True)
     fecha_creacion = models.DateTimeField(auto_now_add=True)
+    ciudad = models.CharField(max_length=100, blank=True)
+    barrio = models.CharField(max_length=100, blank=True)
+    observaciones = models.TextField(blank=True)
+    identificacion_clave = models.CharField(max_length=30, null=True, unique=True, editable=False)
     telefono_clave = models.CharField(max_length=20, null=True, unique=True, editable=False)
     correo_clave = models.CharField(max_length=100, null=True, unique=True, editable=False)
 
@@ -43,12 +47,16 @@ class TipoVisita(models.Model):
 
 class VisitaTecnica(models.Model):
     ESTADO_PENDIENTE = 'pendiente'
+    ESTADO_AGENDADA = 'agendada'
+    ESTADO_REABIERTA = 'reabierta'
     ESTADO_EN_PROCESO = 'en_proceso'
     ESTADO_FINALIZADA = 'finalizada'
     ESTADO_CANCELADA = 'cancelada'
 
     ESTADO_CHOICES = [
         (ESTADO_PENDIENTE, 'Pendiente'),
+        (ESTADO_AGENDADA, 'Agendada'),
+        (ESTADO_REABIERTA, 'Reabierta'),
         (ESTADO_EN_PROCESO, 'En Proceso'),
         (ESTADO_FINALIZADA, 'Finalizada'),
         (ESTADO_CANCELADA, 'Cancelada'),
@@ -110,7 +118,7 @@ class VisitaTecnica(models.Model):
     fecha_actualizacion = models.DateTimeField(auto_now=True)
     correo_completada_en = models.DateTimeField(null=True, blank=True, editable=False)
     correo_completada_error = models.TextField(blank=True, editable=False)
-    pdf_final = models.FileField(upload_to='visitas_pdf/', blank=True, null=True)
+    pdf_final = models.FileField(upload_to='visitas_pdf/', max_length=255, blank=True, null=True)
     pdf_sha256 = models.CharField(max_length=64, blank=True, default='')
     pdf_source_hash = models.CharField(max_length=64, blank=True, default='')
     pdf_bytes = models.PositiveBigIntegerField(null=True, blank=True)
@@ -262,3 +270,25 @@ class CambioCostoVisita(models.Model):
     class Meta:
         db_table = 'visita_cambio_costo'
         ordering = ['-cambiado_en']
+
+
+class DireccionClienteVisita(models.Model):
+    cliente = models.ForeignKey(ClienteVisita, on_delete=models.PROTECT, related_name='direcciones')
+    direccion = models.TextField()
+    ciudad = models.CharField(max_length=100, blank=True)
+    barrio = models.CharField(max_length=100, blank=True)
+    indicaciones_llegada = models.TextField(blank=True)
+
+
+class CambioEstadoVisita(models.Model):
+    visita = models.ForeignKey(VisitaTecnica, on_delete=models.PROTECT, related_name='cambios_estado')
+    usuario = models.ForeignKey('usuarios.Credenciales', null=True, on_delete=models.SET_NULL)
+    anterior = models.CharField(max_length=20)
+    nuevo = models.CharField(max_length=20)
+    motivo = models.TextField(blank=True)
+    cambiado_en = models.DateTimeField(auto_now_add=True)
+    pdf_anterior = models.FileField(max_length=255, blank=True)
+    reporte_anterior = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['-cambiado_en', '-pk']

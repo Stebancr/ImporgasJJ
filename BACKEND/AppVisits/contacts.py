@@ -14,7 +14,7 @@ def normalize_phone(value):
     return digits
 
 
-CONTACT_FIELDS = ('nombre', 'identificacion', 'telefono', 'correo', 'direccion', 'indicaciones_llegada')
+CONTACT_FIELDS = ('nombre', 'identificacion', 'telefono', 'correo', 'direccion', 'indicaciones_llegada', 'ciudad', 'barrio', 'observaciones')
 
 
 def save_contact(queryset, values, instance=None):
@@ -22,7 +22,13 @@ def save_contact(queryset, values, instance=None):
     email = values['correo'].strip().lower()
     if not re.fullmatch(r'[0-9]{7,15}', phone):
         raise serializers.ValidationError({'telefono': 'Ingresa un teléfono válido.'})
-    matches = queryset.filter(Q(telefono_clave=phone) | Q(correo_clave=email))
+    document = re.sub(r'[ .-]', '', values.get('identificacion', ''))
+    if document and not re.fullmatch(r'[0-9]{6,15}', document):
+        raise serializers.ValidationError({'identificacion': 'Ingresa un documento válido.'})
+    query = Q(telefono_clave=phone) | Q(correo_clave=email)
+    if document:
+        query |= Q(identificacion_clave=document) | Q(identificacion=document)
+    matches = queryset.filter(query)
     if instance:
         matches = matches.exclude(pk=instance.pk)
 
@@ -35,7 +41,7 @@ def save_contact(queryset, values, instance=None):
             })
 
     reject_conflict()
-    values = {**values, 'telefono': phone, 'correo': email, 'telefono_clave': phone, 'correo_clave': email}
+    values = {**values, 'telefono': phone, 'correo': email, 'telefono_clave': phone, 'correo_clave': email, 'identificacion': document, 'identificacion_clave': document or None}
     try:
         with transaction.atomic():
             if not instance:
