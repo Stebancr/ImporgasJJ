@@ -2,11 +2,13 @@ from decimal import Decimal
 import re
 
 from django.utils import timezone
+from django.db import transaction
 from rest_framework import serializers
 from django.core import signing
 from django.urls import reverse
 from .models import ClienteVisita, VisitaTecnica, ReporteVisita, EvidenciaFotografica, TipoVisita, CambioCostoVisita
 from usuarios.models import Credenciales
+from .contacts import CONTACT_FIELDS, save_contact
 
 
 # ─── helpers ──────────────────────────────────────────────────────────────────
@@ -42,10 +44,49 @@ class TecnicoSerializer(serializers.ModelSerializer):
         return obj.usuario_rel.telefono if obj.usuario_rel else ''
 
 
+from .models import DireccionClienteVisita, CambioEstadoVisita
+
+
+class DireccionClienteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DireccionClienteVisita
+        fields = ('id', 'direccion', 'ciudad', 'barrio', 'indicaciones_llegada')
+
+
+class CambioEstadoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CambioEstadoVisita
+        fields = ('id', 'usuario', 'usuario_nombre', 'anterior', 'nuevo', 'motivo', 'cambiado_en', 'informe_disponible')
+
+    informe_disponible = serializers.SerializerMethodField()
+    usuario_nombre = serializers.CharField(source='usuario.usuario', read_only=True, allow_null=True)
+
+    def get_informe_disponible(self, obj):
+        return bool(obj.pdf_anterior)
+
+
 class ClienteVisitaSerializer(serializers.ModelSerializer):
+    direcciones = DireccionClienteSerializer(many=True, read_only=True)
     class Meta:
         model = ClienteVisita
-        fields = '__all__'
+        fields = ('id', *CONTACT_FIELDS, 'fecha_creacion', 'direcciones')
+
+
+class FichaClienteUpdateSerializer(serializers.ModelSerializer):
+    correo = serializers.EmailField(max_length=100)
+    telefono = serializers.CharField(max_length=20)
+
+    class Meta:
+        model = ClienteVisita
+        fields = CONTACT_FIELDS
+
+    def create(self, validated_data):
+        values = {field: validated_data.get(field, '') for field in CONTACT_FIELDS}
+        return save_contact(ClienteVisita.fichas(), values)
+
+    def update(self, instance, validated_data):
+        values = {field: getattr(instance, field) for field in CONTACT_FIELDS}
+        return save_contact(ClienteVisita.fichas(), {**values, **validated_data}, instance)
 
 
 class TipoVisitaSerializer(serializers.ModelSerializer):
@@ -170,12 +211,13 @@ class VisitaListSerializer(serializers.ModelSerializer):
         return hasattr(obj, 'reporte')
 
     def get_evidencias_count(self, obj):
-        return obj.evidencias.exclude(imagen='').count()
+        return obj.evidencias.filter(archivada_en__isnull=True).exclude(imagen='').count()
 
 
 # ─── detail ────────────────────────────────────────────────────────────────────
 
 class VisitaDetailSerializer(serializers.ModelSerializer):
+    cambios_estado = CambioEstadoSerializer(many=True, read_only=True)
     valor_visita = MonetaryNumberField(max_digits=12, decimal_places=2, read_only=True)
     costo_inicial = MonetaryNumberField(max_digits=12, decimal_places=2, read_only=True)
     costo_final = MonetaryNumberField(source='valor_visita', max_digits=12, decimal_places=2, read_only=True)
@@ -231,12 +273,18 @@ class VisitaDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = VisitaTecnica
-        exclude = ['pdf_final']
+        exclude = ['pdf_final', 'cliente_registrado']
 
 
 # ─── create ────────────────────────────────────────────────────────────────────
 
 class VisitaCreateSerializer(serializers.Serializer):
+    cliente_registrado_id = serializers.IntegerField(min_value=1, required=False)
+    cliente_direccion_id = serializers.IntegerField(min_value=1, required=False)
+    cliente_ciudad = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    cliente_barrio = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    cliente_observaciones = serializers.CharField(required=False, allow_blank=True)
+    registrar_cliente = serializers.BooleanField(required=False, default=False)
     # Cliente
     cliente_nombre = serializers.CharField(
         max_length=200,
@@ -326,20 +374,39 @@ class VisitaCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError('Debe seleccionar un técnico válido y activo.')
         return value
 
+    def validate(self, attrs):
+        if attrs.get('cliente_direccion_id') and not attrs.get('cliente_registrado_id'):
+            raise serializers.ValidationError({'cliente_direccion_id': 'Selecciona el cliente de esta dirección.'})
+        if attrs.get('cliente_registrado_id') and attrs.get('registrar_cliente'):
+            raise serializers.ValidationError('Selecciona una ficha existente o registra una nueva.')
+        return attrs
+
+    @transaction.atomic
     def create(self, validated_data):
-        cliente = ClienteVisita.objects.create(
-            nombre=validated_data['cliente_nombre'],
-            identificacion=validated_data.get('cliente_identificacion', ''),
-            telefono=validated_data.get('cliente_telefono', ''),
-            correo=validated_data.get('cliente_correo', ''),
-            direccion=validated_data['cliente_direccion'],
-            indicaciones_llegada=validated_data.get('cliente_indicaciones_llegada', ''),
-        )
+        data = {field: validated_data.get(f'cliente_{field}', '') for field in CONTACT_FIELDS}
+        profile = None
+        if profile_id := validated_data.get('cliente_registrado_id'):
+            profile = ClienteVisita.fichas().select_for_update().filter(pk=profile_id).first()
+            if profile is None:
+                raise serializers.ValidationError({'cliente_registrado_id': 'Selecciona una ficha válida.'})
+            for field in ('nombre', 'identificacion', 'telefono', 'correo', 'observaciones'):
+                data[field] = getattr(profile, field)
+            if address_id := validated_data.get('cliente_direccion_id'):
+                address = profile.direcciones.filter(pk=address_id).first()
+                if not address:
+                    raise serializers.ValidationError({'cliente_direccion_id': 'Dirección inválida para este cliente.'})
+                for field in ('direccion', 'ciudad', 'barrio', 'indicaciones_llegada'):
+                    data[field] = getattr(address, field)
+        elif validated_data.get('registrar_cliente'):
+            profile = save_contact(ClienteVisita.fichas(), data)
+            profile.direcciones.create(**{field: data[field] for field in ('direccion', 'ciudad', 'barrio', 'indicaciones_llegada')})
+        cliente = ClienteVisita.objects.create(**data)
         tecnico_id = validated_data.get('tecnico_id')
         tecnico = Credenciales.objects.get(id=tecnico_id, tipo_usuario=1, estado=1)
         creado_por = self.context.get('request').user if self.context.get('request') else None
         visita = VisitaTecnica.objects.create(
             cliente=cliente,
+            cliente_registrado=profile,
             tecnico=tecnico,
             tipo_tarea=validated_data['tipo_tarea'],
             tipo_tarea_etiqueta=TipoVisita.objects.get(codigo=validated_data['tipo_tarea']).nombre,
@@ -382,7 +449,7 @@ class VisitaUpdateSerializer(serializers.ModelSerializer):
         return instance
 
     def validate_fecha(self, value):
-        if value < timezone.localdate():
+        if value < timezone.localdate() and value != self.instance.fecha:
             raise serializers.ValidationError('La fecha de la visita no puede ser anterior al día actual.')
         return value
 
@@ -397,8 +464,8 @@ class VisitaUpdateSerializer(serializers.ModelSerializer):
         return attrs
 
     def validate_estado(self, value):
-        if value == VisitaTecnica.ESTADO_FINALIZADA:
-            raise serializers.ValidationError('Utiliza el endpoint finalizar para completar la visita y generar su reporte.')
+        if self.instance and value != self.instance.estado:
+            raise serializers.ValidationError('Utiliza la acción de cambio de estado.')
         return value
 
 

@@ -1,0 +1,32 @@
+name: Technical visits validation
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'BACKEND/AppVisits/**'
+      - 'frontend_U/src/admin/pages/VisitsPage.tsx'
+      - 'frontend_U/src/admin/components/visits/**'
+      - 'frontend_U/src/admin/services/admin_visits.ts'
+      - '.github/workflows/technical-visits-validation.yml'
+permissions:
+  contents: read
+jobs:
+  visits-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f docker-compose.ci.yml build backend
+      - run: |
+          docker compose -f docker-compose.ci.yml run --rm backend python manage.py check
+          docker compose -f docker-compose.ci.yml run --rm backend python manage.py makemigrations --check --dry-run
+          docker compose -f docker-compose.ci.yml run --rm backend python manage.py migrate --plan
+          docker compose -f docker-compose.ci.yml run --rm backend python manage.py test AppVisits --noinput
+  visits-frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          docker run --rm -v "$PWD/frontend_U:/app" -w /app node:20
+          sh -c 'npm ci --legacy-peer-deps && npx tsc --noEmit && npm run build'

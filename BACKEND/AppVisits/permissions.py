@@ -36,4 +36,4 @@ class IsAdminUser(BasePermission):
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
-        return getattr(request.user, 'tipo_usuario', 0) >= 2
+        return request.user.is_active and getattr(request.user, 'tipo_usuario', 0) >= 2

@@ -1,8 +1,18 @@
 from django.urls import path
 from . import views
 from .offline import SincronizarVisitaView
+from .contact_views import ContactDetailView, ContactHistoryView, ContactSearchView, ContactListView, ContactAddressView
+from .state_views import VisitStateView, ArchivedReportView
 
 urlpatterns = [
+    path('clientes/', ContactListView.as_view(), name='visitas-clientes'),
+    path('clientes/<int:pk>/direcciones/', ContactAddressView.as_view(), name='visitas-cliente-direcciones'),
+    path('clientes/<int:pk>/direcciones/<int:address_id>/', ContactAddressView.as_view(), name='visitas-cliente-direccion'),
+    path('<int:pk>/estado/', VisitStateView.as_view(), name='visitas-estado'),
+    path('<int:pk>/informes/<int:revision_id>/', ArchivedReportView.as_view(), name='visitas-informe-anterior'),
+    path('clientes/buscar/', ContactSearchView.as_view(), name='visitas-clientes-buscar'),
+    path('clientes/<int:pk>/', ContactDetailView.as_view(), name='visitas-cliente'),
+    path('clientes/<int:pk>/historial/', ContactHistoryView.as_view(), name='visitas-cliente-historial'),
     path('tipos/', views.TiposVisitaView.as_view(), name='visitas-tipos'),
     path('tipos/<int:pk>/', views.TipoVisitaDetailView.as_view(), name='visitas-tipo-detail'),
     path('exportar/', views.ExportarVisitasView.as_view(), name='visitas-exportar'),
