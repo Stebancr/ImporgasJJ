@@ -62,12 +62,16 @@ class SincronizarVisitaView(APIView):
 
                 receipt = VisitSyncReceipt.objects.filter(visita=visit, usuario=request.user, operation_key=key).first()
                 if receipt:
+                    if visit.estado == 'cancelada':
+                        return Response({'detail': 'La visita está cancelada.'}, status=409)
+                    if visit.cambios_estado.filter(nuevo='reabierta', cambiado_en__gt=receipt.created_at).exists():
+                        return Response({'detail': 'La visita fue reabierta. Descarga su versión actual.'}, status=409)
                     if receipt.request_hash != digest:
                         return Response({'detail': 'La clave ya se usó con otros datos.'}, status=409)
                     if visit.pdf_estado == 'fallido' and hasattr(visit, 'reporte'):
                         try:
                             from .views import _persist_visit_pdf
-                            visit = _persist_visit_pdf(visit.pk, created_files)
+                            visit = _persist_visit_pdf(visit.pk, created_files, actor=request.user)
                         except Exception:
                             logger.exception('No fue posible reintentar PDF de visita %s', visit.pk)
                         else:
@@ -82,11 +86,11 @@ class SincronizarVisitaView(APIView):
                 current_version = visit_sync_version(visit)
                 if expected != current_version:
                     return Response({'detail': 'La visita cambió. Revisa los datos actuales antes de sincronizar.', 'sync_version': current_version}, status=412)
-                if visit.estado not in ('pendiente', 'en_proceso'):
+                if visit.estado not in ('pendiente', 'agendada', 'en_proceso', 'reabierta'):
                     return Response({'detail': 'La visita está cerrada o cancelada.'}, status=409)
 
                 photos = request.FILES.getlist('fotos')
-                if not photos or visit.evidencias.count() + len(photos) > 20:
+                if (not photos and not visit.cambios_estado.filter(nuevo='reabierta').exists()) or visit.evidencias.filter(archivada_en__isnull=True).count() + len(photos) > 20:
                     return Response({'detail': 'Incluye al menos una foto y máximo 20 evidencias en total.'}, status=400)
                 for photo in photos:
                     validator = EvidenciaSerializer(data={'imagen': photo})
@@ -139,8 +143,8 @@ class SincronizarVisitaView(APIView):
                 if directions is not None:
                     visit.cliente.indicaciones_llegada = directions.strip()
                     visit.cliente.save(update_fields=['indicaciones_llegada'])
-                report.firma_base64 = signature
                 if signature_file:
+                    report.firma_base64 = signature
                     report.firma_cliente.save(f'firma_{visit.numero_tarea}_{key}.png', signature_file, save=False)
                     created_files.append((report.firma_cliente.storage, report.firma_cliente.name))
                 report.save()
