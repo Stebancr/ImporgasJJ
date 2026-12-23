@@ -55,7 +55,7 @@ export default function VisitContactPicker({ selectedId, registering, conflicts,
 
   return (
     <div className="col-span-full space-y-3 rounded-xl border p-3">
-      <label htmlFor="visit-contact-search" className="block text-sm font-medium">Buscar cliente por nombre, teléfono o correo</label>
+      <label htmlFor="visit-contact-search" className="block text-sm font-medium">Buscar cliente por nombre, documento, teléfono o correo</label>
       <div className="flex flex-wrap gap-2">
         <input id="visit-contact-search" className="min-w-0 flex-1 rounded-md border bg-background px-3" value={term} onChange={e => setTerm(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && term.trim().length >= 2) { e.preventDefault(); setQuery({ term: term.trim() }) } }} maxLength={100} />

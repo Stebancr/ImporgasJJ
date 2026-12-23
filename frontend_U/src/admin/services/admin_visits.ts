@@ -10,6 +10,18 @@ export interface ClienteVisita {
   correo?: string
   direccion: string
   indicaciones_llegada?: string
+  ciudad?: string
+  barrio?: string
+  observaciones?: string
+  direcciones?: DireccionCliente[]
+}
+
+export interface DireccionCliente {
+  id?: number
+  direccion: string
+  ciudad?: string
+  barrio?: string
+  indicaciones_llegada?: string
 }
 
 export interface Tecnico {
@@ -40,7 +52,7 @@ export interface VisitaItem {
   valor_visita: number | null
   costo_inicial: number | null
   costo_final: number | null
-  estado: 'pendiente' | 'en_proceso' | 'finalizada' | 'cancelada'
+  estado: 'pendiente' | 'agendada' | 'reabierta' | 'en_proceso' | 'finalizada' | 'cancelada'
   estado_display: string
   tecnico_id: number | null
   tecnico_nombre: string | null
@@ -67,6 +79,7 @@ export interface VisitaDetalle extends VisitaItem {
   pdf_bytes?: number | null
   pdf_sha256?: string
   pdf_generado_en?: string | null
+  cambios_estado?: { id: number; usuario: number | null; usuario_nombre?: string | null; anterior: string; nuevo: string; motivo: string; cambiado_en: string; informe_disponible: boolean }[]
   cambios_costo?: { valor_anterior: string | null; valor_nuevo: string | null; motivo: string; cambiado_en: string; usuario_nombre: string }[]
 }
 
@@ -102,6 +115,10 @@ export interface EvidenciaFoto {
 export interface CreateVisitaData {
   registrar_cliente?: boolean
   cliente_registrado_id?: number
+  cliente_direccion_id?: number
+  cliente_ciudad?: string
+  cliente_barrio?: string
+  cliente_observaciones?: string
   cliente_nombre: string
   cliente_identificacion?: string
   cliente_telefono?: string
@@ -146,6 +163,18 @@ export interface CalendarioItem {
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 export const visitsService = {
+  listContacts: (page = 1) => api.get<{ results: ClienteVisita[]; next: string | null }>('/visits/clientes/', { params: { page } }).then(r => r.data),
+  createContact: (data: ClienteVisita) => api.post<ClienteVisita>('/visits/clientes/', data).then(r => r.data),
+  saveAddress: (id: number, address: DireccionCliente) => address.id
+    ? api.patch<DireccionCliente>(`/visits/clientes/${id}/direcciones/${address.id}/`, address).then(r => r.data)
+    : api.post<DireccionCliente>(`/visits/clientes/${id}/direcciones/`, address).then(r => r.data),
+  changeState: (id: number, estado: string, motivo: string) => api.post<VisitaDetalle>(`/visits/${id}/estado/`, { estado, motivo }).then(r => r.data),
+  downloadRevision: async (id: number, revision: number) => {
+    const response = await api.get(`/visits/${id}/informes/${revision}/`, { responseType: 'blob' })
+    const url = URL.createObjectURL(response.data)
+    const link = document.createElement('a')
+    link.href = url; link.download = 'informe-anterior.pdf'; link.click(); URL.revokeObjectURL(url)
+  },
   searchContacts: (term: string) =>
     api.post<ClienteVisita[]>('/visits/clientes/buscar/', { term }).then(r => r.data),
   getContact: (id: number) =>
