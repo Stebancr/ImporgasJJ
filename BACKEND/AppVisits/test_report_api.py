@@ -74,7 +74,7 @@ class VisitReportTests(APITestCase):
         download = self.client.get(path + '?' + parsed.query)
         self.assertEqual(download.status_code, 200)
         self.assertEqual(download['Content-Type'], 'application/pdf')
-        download.close()
+        self.assertTrue(b''.join(download.streaming_content).startswith(b'%PDF-'))
         visit.estado = 'pendiente'
         visit.save(update_fields=['estado'])
         self.assertIsNone(self.get_report().data['results'][0]['pdf'])
