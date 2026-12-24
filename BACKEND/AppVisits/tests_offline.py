@@ -220,3 +220,37 @@ class OfflineSyncTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.send().status_code, 200)
         self.assertEqual(self.send(key='operation-00000002').status_code, 412)
+
+    def test_reopened_visit_rejects_old_receipt_and_accepts_new_operation(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            completed = self.send()
+        self.assertEqual(completed.status_code, 200, completed.data)
+        self.visit.refresh_from_db()
+        old_pdf = self.visit.pdf_final.name
+        admin = Credenciales.objects.create(usuario='offline-reopen-admin', tipo_usuario=4, estado=1)
+        self.client.force_authenticate(admin)
+        reopened = self.client.post(reverse('visitas-estado', args=[self.visit.pk]),
+                                    {'estado': 'reabierta', 'motivo': 'Actualizar observaciones'}, format='json')
+        self.assertEqual(reopened.status_code, 200, reopened.data)
+        self.client.force_authenticate(self.tech)
+        self.assertEqual(self.send().status_code, 409)
+        new_data = self.payload()
+        new_data['observaciones'] = 'Observación corregida'
+        new_data.pop('firma_base64')
+        corrected = self.send(key='operation-00000002', version=reopened.data['sync_version'], payload=new_data)
+        self.assertEqual(corrected.status_code, 200, corrected.data)
+        self.visit.refresh_from_db()
+        self.assertEqual(self.visit.estado, 'finalizada')
+        self.assertEqual(self.visit.reporte.observaciones, 'Observación corregida')
+        self.assertTrue(self.visit.reporte.firma_base64)
+        self.assertNotEqual(self.visit.pdf_final.name, old_pdf)
+        self.assertTrue(self.visit.pdf_final.storage.exists(old_pdf))
+        self.assertEqual(VisitSyncReceipt.objects.filter(visita=self.visit).count(), 2)
+        self.assertEqual(EvidenciaFotografica.objects.filter(visita=self.visit).count(), 2)
+        new_data = self.payload()
+        new_data['observaciones'] = 'Observación corregida'
+        new_data.pop('firma_base64')
+        replay = self.send(key='operation-00000002', version=reopened.data['sync_version'], payload=new_data)
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertEqual(replay['Idempotency-Replayed'], 'true')
+        self.assertEqual(EvidenciaFotografica.objects.filter(visita=self.visit).count(), 2)
