@@ -11,7 +11,7 @@ from usuarios.models import Credenciales
 from .models import ClienteVisita, VisitaTecnica, ReporteVisita
 from .views import _persist_visit_pdf
 
-TEST_TOKEN = 'synthetic-visit-report-token-only-for-tests'
+TEST_TOKEN = '01234567890123456789'
 
 
 @override_settings(VISIT_REPORT_API_TOKEN_SHA256=sha256(TEST_TOKEN.encode()).hexdigest(),
@@ -40,6 +40,7 @@ class VisitReportTests(APITestCase):
     def test_token_required_and_read_only(self):
         self.assertEqual(self.client.get(self.url).status_code, 401)
         self.assertEqual(self.client.get(self.url, HTTP_AUTHORIZATION='Bearer invalid').status_code, 401)
+        self.assertEqual(self.client.get(self.url, HTTP_AUTHORIZATION='Bearer 11111111111111111111').status_code, 401)
         self.assertEqual(self.client.get(self.url, {'token': TEST_TOKEN}).status_code, 401)
         self.assertEqual(self.client.post(self.url, {}, format='json', HTTP_AUTHORIZATION=f'Bearer {TEST_TOKEN}').status_code, 405)
         self.assertIn(self.client.get(reverse('visitas-list-create'), HTTP_AUTHORIZATION=f'Bearer {TEST_TOKEN}').status_code, (401, 403))
@@ -79,5 +80,7 @@ class VisitReportTests(APITestCase):
         self.assertIsNone(self.get_report().data['results'][0]['pdf'])
 
     def test_token_rotation_rejects_old_token(self):
-        with override_settings(VISIT_REPORT_API_TOKEN_SHA256=sha256(b'other-test-token').hexdigest()):
+        next_token = '22222222222222222222'
+        with override_settings(VISIT_REPORT_API_TOKEN_SHA256=sha256(next_token.encode()).hexdigest()):
             self.assertEqual(self.get_report().status_code, 401)
+            self.assertEqual(self.client.get(self.url, HTTP_AUTHORIZATION=f'Bearer {next_token}').status_code, 200)

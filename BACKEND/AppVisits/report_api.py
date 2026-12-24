@@ -27,7 +27,7 @@ class VisitReportAuthentication(BaseAuthentication):
         parts = get_authorization_header(request).split()
         if not re.fullmatch(r'[0-9a-f]{64}', configured):
             raise AuthenticationFailed('API de visitas no configurada.')
-        if len(parts) != 2 or parts[0].lower() != b'bearer' or len(parts[1]) > 128:
+        if len(parts) != 2 or parts[0].lower() != b'bearer' or not re.fullmatch(rb'[0-9]{20}', parts[1]):
             raise AuthenticationFailed('Token inválido o ausente.')
         candidate = hashlib.sha256(parts[1]).hexdigest()
         if not hmac.compare_digest(configured, candidate):
